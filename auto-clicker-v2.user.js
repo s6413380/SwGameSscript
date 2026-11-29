@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         愛吉吉
 // @namespace    local.auto-clicker
-// @version      6.38
+// @version      6.39
 // @description  原地狩獵 N 次後全隊休息，可輔助移動到目標關卡（含子區域與地形切換）；可鍛造；體力與血條低時輔助用道具補給；統計戰鬥傷害、治療、控制、擊殺
 // @match        https://myteam.swordgale.online/*
 // @grant        none
@@ -10475,6 +10475,11 @@
     writeJsonStorage(EXP_BOOST_UNTIL_KEY, Date.now() + EXP_BOOST_MILLISECONDS);
   }
 
+  // 結束時間留著不清掉：同帳號開兩個分頁時，先到點的分頁清成 0 的話，另一個還勾著的分頁會當成剛勾、重算 1 小時
+  function endExpBoostHour() {
+    if ((Number(readJsonStorage(EXP_BOOST_UNTIL_KEY, 0)) || 0) > Date.now()) writeJsonStorage(EXP_BOOST_UNTIL_KEY, Date.now());
+  }
+
   function expBoostLeftText(remaining) {
     const seconds = Math.max(0, Math.ceil(remaining / 1000));
     return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
@@ -10492,7 +10497,6 @@
       left.style.display = content ? '' : 'none';
     };
     if (!settings.expBoostEnabled) {
-      if (readJsonStorage(EXP_BOOST_UNTIL_KEY, 0)) writeJsonStorage(EXP_BOOST_UNTIL_KEY, 0);
       show('');
       return;
     }
@@ -10506,7 +10510,6 @@
       show(`⏱ 經驗加倍還剩 ${expBoostLeftText(remaining)}，時間到輔助取消`);
       return;
     }
-    writeJsonStorage(EXP_BOOST_UNTIL_KEY, 0);
     setPanelField('expBoostEnabled', false);
     show('');
     setStatus('經驗加倍模式滿 1 小時，已輔助取消，打怪速度回到平常');
@@ -26454,7 +26457,10 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
       applyTitlePrefix();
     }
     if (event.target.dataset.field === 'assistModeEnabled') applyAssistMode();
-    if (event.isTrusted && event.target.dataset.field === 'expBoostEnabled' && event.target.checked) startExpBoostHour();
+    if (event.target.dataset.field === 'expBoostEnabled') {
+      if (!event.target.checked) endExpBoostHour();
+      else if (event.isTrusted || expBoostRemaining() <= 0) startExpBoostHour();
+    }
     // 改了收爐方式：鍛造可能正照舊設定睡到很久以後（例如等全部好），叫它起來照新設定重算
     if (/^forgeCollect/.test(event.target.dataset.field || '')) {
       forgeRunner.collectRoll = null;
