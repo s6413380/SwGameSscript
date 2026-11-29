@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         愛吉吉
 // @namespace    local.auto-clicker
-// @version      6.43
+// @version      6.44
 // @description  原地狩獵 N 次後全隊休息，可輔助移動到目標關卡（含子區域與地形切換）；可鍛造；體力與血條低時輔助用道具補給；統計戰鬥傷害、治療、控制、擊殺
 // @match        https://myteam.swordgale.online/*
 // @grant        none
@@ -9488,7 +9488,7 @@
     // 群體技能的子行（第 1 擊、第 2 擊…）帶 indent，等同畫面上的縮排，交給解析器算在上面那行出手的人身上
     const indented = messages.map((message) => Boolean(message.indent));
     const names = (side) => (Array.isArray(side) ? side.map((fighter) => fighter && fighter.name).filter(Boolean) : []);
-    const sides = { party: names(report.a), enemies: names(report.b), damaged: messages.map((message) => message.dmged) };
+    const sides = { party: names(report.a), enemies: names(report.b), damaged: messages.map((message) => message.dmged), styles: messages.map((message) => message.s || '') };
     return { lines, indented: indented.some(Boolean) ? indented : null, sides };
   }
 
@@ -9802,12 +9802,22 @@
         current.entries.push({ line, index });
         return;
       }
+      // 粉紅字（s: 'state'）是狀態變化（「X中毒了」「X中了劇毒」），被敵人打中後跟著出現，不是 X 出招
+      if (sides && sides.styles && sides.styles[index] === 'state') {
+        current = null;
+        return;
+      }
       // 吃喝東西、被別人治療不是自己出招
       if (!name || !party.has(name) || FOOD_PATTERN.test(line) || /^[^，]*(?:吃|喝)了/.test(line.slice(name.length))) {
         current = null;
         return;
       }
       const rest = line.slice(name.length);
+      // 第一段就是自己受傷（「X踩到地雷爆炸受到 145 點傷害」）是被打或事件，不是出招
+      if (/^[^，]*受到/.test(rest)) {
+        current = null;
+        return;
+      }
       if (SKILL_DEX_DRAIN_PATTERN.test(rest)) {
         if (current && current.actor === name) current.entries.push({ line, index });
         return;
@@ -9951,7 +9961,7 @@
             const appeared = hero.trackedBattles && entry.castBattles
               ? `<br><span style="color:${SKILL_DEX_DIM}" title="開始記這欄之後的 ${hero.trackedBattles} 場裡，有幾場放過這招">${entry.castBattles}/${hero.trackedBattles} 場有放（${percentText(entry.castBattles, hero.trackedBattles)}）</span>`
               : '';
-            return `<tr title="${escapeHtml(entry.sample.join('\n'))}"><td><b>${escapeHtml(skill)}</b></td><td style="white-space:nowrap">${entry.casts} 次<br><span style="color:${SKILL_DEX_DIM}" title="總次數 ÷ ${hero.battles} 場">平均每場 ${perBattle < 1 ? perBattle.toFixed(2) : perBattle.toFixed(1)} 次</span>${appeared}</td>
+            return `<tr title="${escapeHtml(entry.sample.join('\n'))}"><td><b>${escapeHtml(skill)}</b><br><button data-action="skill-dex-delete-skill" data-name="${escapeHtml(name)}" data-skill="${escapeHtml(skill)}" style="padding:0 6px;font-size:11px" title="刪掉這一招（例如狀態、事件被誤記成招式）">刪除</button></td><td style="white-space:nowrap">${entry.casts} 次<br><span style="color:${SKILL_DEX_DIM}" title="總次數 ÷ ${hero.battles} 場">平均每場 ${perBattle < 1 ? perBattle.toFixed(2) : perBattle.toFixed(1)} 次</span>${appeared}</td>
               <td>${[...numbers.map(escapeHtml), ...effects].join('<br>') || `<span style="color:${SKILL_DEX_DIM}">沒看到效果</span>`}</td></tr>`;
           })
           .join('');
@@ -9964,6 +9974,14 @@
   function deleteSkillDexHero(name) {
     if (!skillDex.heroes[name] || !window.confirm(`要從技能圖鑑刪掉「${name}」嗎？`)) return;
     delete skillDex.heroes[name];
+    saveSkillDex();
+    renderSkillDex();
+  }
+
+  function deleteSkillDexSkill(name, skill) {
+    const hero = skillDex.heroes[name];
+    if (!hero || !hero.skills[skill] || !window.confirm(`要從「${name}」的技能圖鑑刪掉「${skill}」嗎？`)) return;
+    delete hero.skills[skill];
     saveSkillDex();
     renderSkillDex();
   }
@@ -12993,6 +13011,8 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
       // 按鈕在 <summary> 裡，不要順便展開／收起
       event.preventDefault();
       deleteSkillDexHero(event.target.dataset.name);
+    } else if (action === 'skill-dex-delete-skill') {
+      deleteSkillDexSkill(event.target.dataset.name, event.target.dataset.skill);
     } else if (action === 'copy-last-report') {
       copyCombatText(combatStats.lastReport, '上一場戰報');
     } else if (action === 'copy-anomalies') {
