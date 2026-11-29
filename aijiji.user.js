@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         愛吉吉
 // @namespace    local.auto-clicker
-// @version      6.36
-// @description  原地掛機 N 次後全隊休息，可輔助移動到目標關卡（含子區域與地形切換）；可鍛造；體力與血條低時輔助用道具補給；統計戰鬥傷害、治療、控制、擊殺
+// @version      6.37
+// @description  原地狩獵 N 次後全隊休息，可輔助移動到目標關卡（含子區域與地形切換）；可鍛造；體力與血條低時輔助用道具補給；統計戰鬥傷害、治療、控制、擊殺
 // @match        https://myteam.swordgale.online/*
 // @grant        none
 // @updateURL    https://raw.githubusercontent.com/s6413380/SwGameSscript/main/aijiji.user.js
@@ -1260,13 +1260,13 @@
 
     <div data-tab="main">
       <label class="row"><input data-field="huntByApiEnabled" type="checkbox" style="flex:none;width:auto"> <b>用 API 打怪</b>（不用停在狩獵頁，可以同一個分頁 API 鍛造）</label>
-      <div class="hint">開了之後原地掛機、前進後退、全隊休息都直接打 API；補給、換裝請用 API 版。目標關卡只會在同一張地圖裡前進後退</div>
+      <div class="hint">開了之後原地狩獵、前進後退、全隊休息都直接打 API；補給、換裝請用 API 版。目標關卡只會在同一張地圖裡前進後退</div>
       <label>冷卻結束後再等 ${numberInput('huntReactMinSeconds', 'min="0" step="0.5"')} ～ ${numberInput('huntReactMaxSeconds', 'min="0" step="0.5"')} 秒（隨機）才打</label>
-      <div class="hint">像人看到冷卻結束才按。這是打怪頻率最大的變數：1～3 秒一輪約 13 秒，0.5～1.5 秒約快 8%，但越短越不像人。三個帳號輔助同步</div>
+      <div class="hint">冷卻結束後隔一下才按。這是打怪頻率最大的變數：1～3 秒一輪約 13 秒，0.5～1.5 秒約快 8%。三個帳號輔助同步</div>
       <label class="row"><input data-field="expBoostEnabled" type="checkbox" style="flex:none;width:auto"> <b>經驗加倍模式</b>：冷卻結束後只等 ${numberInput('expBoostReactMinSeconds', 'min="0" step="0.001"')} ～ ${numberInput('expBoostReactMaxSeconds', 'min="0" step="0.001"')} 秒就打 <span data-role="exp-boost-left" style="color:#fcd34d"></span></label>
       <div class="row">　偶爾分心：每輪 ${numberInput('expBoostPausePercent', 'min="0" max="100" step="0.1"')} % 機率多等 ${numberInput('expBoostPauseMinSeconds', 'min="0" step="0.001"')} ～ ${numberInput('expBoostPauseMaxSeconds', 'min="0" step="0.001"')} 秒（0%＝不分心）</div>
       <div class="hint">活動期間用：勾著的時候打怪不加低調模式的延遲和休息（含睡覺時段）、小號也不放慢，打得最快。勾了 1 小時後輔助取消（重新勾就再算 1 小時）。等待秒數偏向最小值：0.45～1.35 一半落在 0.45～0.68，偶爾才到 1.35；「偶爾分心」照設定的機率再多等一段</div>
-      <label class="row"><input data-field="lowProfileEnabled" type="checkbox" style="flex:none;width:auto"> <b>低調模式</b>（模擬人類操作的延遲）</label>
+      <label class="row"><input data-field="lowProfileEnabled" type="checkbox" style="flex:none;width:auto"> <b>低調模式</b>（放慢節奏）</label>
       <div class="row">玩法 <select data-field="lowProfileStyle" style="flex:1;min-width:0;padding:3px;color:#fff;background:#2a2a30;border:1px solid #44444c;border-radius:5px"><option value="serious">認真玩：一段一段長時間玩</option><option value="casual">休閒：每小時玩一點，離開時偶爾回來點幾下</option><option value="auto">輔助：認真時段認真玩，其他時間休閒</option></select></div>
       <div class="row">輔助：每天 <input data-field="lowProfileSeriousHours" placeholder="20-24" style="width:110px;flex:none"> 點認真玩（可寫多段 12-13,20-24；每天前後飄 30 分鐘）</div>
       <div class="row">認真：玩 ${numberInput('lowProfilePlayMinMinutes', 'min="5"')}～${numberInput('lowProfilePlayMaxMinutes', 'min="5"')} 分鐘，休息 ${numberInput('lowProfileBreakMinMinutes', 'min="1"')}～${numberInput('lowProfileBreakMaxMinutes', 'min="1"')} 分鐘</div>
@@ -1276,7 +1276,7 @@
       <div class="row">每天 <input data-field="lowProfileOffHours" placeholder="留空＝沒有" style="width:110px;flex:none"> 點完全休息（睡覺也寫這裡，例：2-9,14-17；不會比設定早，開始、結束都晚 0～15 分鐘）</div>
       <label class="row"><input data-field="lowProfileOffHoursForge" type="checkbox" style="flex:none;width:auto"> 完全休息時照常鍛造（只停打怪；等佇列的爐子全部好了才一起收、一起開）</label>
       <div class="hint">完全休息：不打怪、不開爐、不收鍛造（勾了上面「照常鍛造」就只停打怪），休閒的「回來看一下」也不會有。不管哪種玩法都照這個時段停</div>
-      <div class="hint">開了之後掛機、API 鍛造每一步多等 1～8 秒（多數短、偶爾長），偶爾分心停 0.5～2 分鐘，要補給、換裝時晚幾秒才反應，動作之間的間隔也拉長；玩一陣子就整個停下休息，完全休息時段不動。休息時不會打怪、開爐，也不會躲紅名（血量、活人驗證照常監控）。反應變慢，補給門檻設高一點比較安全</div>
+      <div class="hint">開了之後狩獵、API 鍛造每一步多等 1～8 秒（多數短、偶爾長），偶爾分心停 0.5～2 分鐘，要補給、換裝時晚幾秒才反應，動作之間的間隔也拉長；玩一陣子就整個停下休息，完全休息時段不動。休息時不會打怪、開爐，也不會躲紅名（血量、活人驗證照常監控）。反應變慢，補給門檻設高一點比較安全</div>
       <div class="hint" data-role="low-profile-personality"></div>
       <label class="row"><input data-field="relayEnabled" type="checkbox" style="flex:none;width:auto"> <b>使用中繼站</b>（總開關）</label>
       <div class="hint">要先開中繼站（啟動中繼站.cmd）。打開才能用總覽頁、「全體」暫停、成長紀錄備份，單開一個帳號也能用；關掉就完全不連中繼站，下面的多開輪流、同步也跟著不作用</div>
@@ -1293,7 +1293,7 @@
       <div class="hint">要勾上面的「等隊友補好」才會檢查。剛打完隊友插件還沒喝水是正常的，所以要持續一段時間才算</div>
       <label class="row"><input data-field="partyLeaveOnPause" type="checkbox" style="flex:none;width:auto"> 打怪中輔助暫停時順便<b>離開隊伍</b></label>
       <div class="hint">把隊友暱稱清空（跟遊戲裡設成空白一樣）。活人驗證、同帳號另一個分頁在打的暫停不離隊；自己按停止也不會。要再組隊得重新設定隊友</div>
-      <label class="row"><input data-field="partyLeaveResume" type="checkbox" style="flex:none;width:auto"> 隊友造成的暫停（隊友角色血低、倒下）離隊後<b>自己繼續掛機</b></label>
+      <label class="row"><input data-field="partyLeaveResume" type="checkbox" style="flex:none;width:auto"> 隊友造成的暫停（隊友角色血低、倒下）離隊後<b>自己繼續狩獵</b></label>
       <div class="hint">要勾上面的「離開隊伍」。自己角色死亡、體力不夠、異常、裝備壞這些照舊停下等你</div>
       <div class="row"><b>雲端組隊</b> 邀請<input data-role="party-invite-to" placeholder="對方暱稱" style="flex:1;min-width:0"><button data-action="party-invite" style="flex:none">邀請</button></div>
       <label class="row"><input data-field="partyInviteWait" type="checkbox" style="flex:none;width:auto"> <b>等待組隊</b>：有人邀請就輔助設成隊友</label>
@@ -1305,12 +1305,12 @@
       <div class="hint">要開中繼站。低調模式、多開輪流、轉移模式的設定在任一個帳號改了，其他帳號約 10 秒內跟著改；低調模式的玩／休息／睡覺時間表三個帳號一樣，一起停下來休息（手速、分心還是各帳號自己的）</div>
       <div class="hint" data-role="sync-accounts-status"></div>
       <div class="row">全體「暫時暫停」${numberInput('globalPauseMinutes', 'min="1"')} 分鐘後輔助開始</div>
-      <div class="hint">最上面「全體」三顆按鈕要開中繼站：一按，同一台電腦上所有帳號（掛機、鍛造、補給…）的請求都先停住，送出去的會做完；按「開始」從停下的地方接著跑。你自己點遊戲畫面不受影響，適合手動操作時用。中繼站重開後永久暫停還在</div>
+      <div class="hint">最上面「全體」三顆按鈕要開中繼站：一按，同一台電腦上所有帳號（狩獵、鍛造、補給…）的請求都先停住，送出去的會做完；按「開始」從停下的地方接著跑。你自己點遊戲畫面不受影響，適合手動操作時用。中繼站重開後永久暫停還在</div>
       <div class="hint">要開中繼站（啟動中繼站.cmd），每個帳號都要勾。插件打的 API 一律經中繼站排隊，一次一個，換到別的帳號（或別的分頁）之前隔 0.5～1.5 秒；讀完畫面接著打怪算同一次，不用再排，像一個人在幾個視窗之間切換；總覽、附近玩家、收入這類定時讀取會等這個帳號下次動作時順便送（最多等 30 秒）。中繼站沒開就照舊直接送。遊戲網頁自己發的請求不受管</div>
       <label class="row"><input data-field="autoNavigateEnabled" type="checkbox" style="flex:none;width:auto"> 執行中不在狩獵頁／鍛造頁就輔助切過去（API 打怪、API 鍛造不需要）</label>
-      <label>A 原地掛機（重複點）</label>
+      <label>A 原地狩獵（重複點）</label>
       <div class="row"><input data-field="selectorA" placeholder="CSS selector"><button data-pick="selectorA">選取</button></div>
-      <label>原地掛機點 ${numberInput('repeatCount', 'min="1"')} 次後全隊休息</label>
+      <label>原地狩獵點 ${numberInput('repeatCount', 'min="1"')} 次後全隊休息</label>
       <label>間隔 ${numberInput('intervalMinSeconds', 'min="0.5" step="0.1"')} ～ ${numberInput('intervalMaxSeconds', 'min="0.5" step="0.1"')} 秒隨機（偏向較短）</label>
       <label>B 全隊休息</label>
       <div class="row"><input data-field="selectorB" placeholder="CSS selector"><button data-pick="selectorB">選取</button></div>
@@ -1321,7 +1321,7 @@
     </div>
 
     <div data-tab="move">
-      <label class="row"><input data-field="stageEnabled" type="checkbox" style="flex:none;width:auto"> 輔助移動到目標關卡（到之前不原地掛機）</label>
+      <label class="row"><input data-field="stageEnabled" type="checkbox" style="flex:none;width:auto"> 輔助移動到目標關卡（到之前不原地狩獵）</label>
       <div class="subhead">不出戰（API 打怪）</div>
       <div class="hint">勾了的隊員插件會一直讓它休息、不上場；全隊休息完或移動完被叫醒，也會先讓它休息回去才打。還沒走到目標關卡時先不讓它休息，跟著隊伍移動（前進、後退途中會一起打），到了才休息。取消勾選才會出戰</div>
       <input type="hidden" data-field="benchHeroIds">
@@ -1359,7 +1359,7 @@
           group.id === 'health'
             ? `<label class="row"><input data-field="manualSupplyEnabled" type="checkbox" style="flex:none;width:auto"> <b>我手動打怪、或組隊隊友打怪時也輔助吃藥</b>（含解異常）</label>
               <label class="row"><input data-field="manualEquipEnabled" type="checkbox" style="flex:none;width:auto"> <b>同上，也輔助換裝</b>（照「換裝」頁 API 換裝勾的角色和設定，要先勾「用 API 輔助換裝」）</label>
-              <div class="hint">插件沒在掛機時：你自己按打怪，或組隊時隊友按打怪（遊戲會即時推播戰報過來），每打完一場看隊伍的血量、體力，低於這頁和「補體力」頁的門檻就直接用 API 吃藥（不用勾「用 API 補給」、不會去點畫面）；耐久低的裝備照換裝設定換掉。不會額外去查，只用遊戲自己收到的資料</div>`
+              <div class="hint">插件沒在狩獵時：你自己按打怪，或組隊時隊友按打怪（遊戲會即時推播戰報過來），每打完一場看隊伍的血量、體力，低於這頁和「補體力」頁的門檻就直接用 API 吃藥（不用勾「用 API 補給」、不會去點畫面）；耐久低的裝備照換裝設定換掉。不會額外去查，只用遊戲自己收到的資料</div>`
             : ''
         }${supplyGroupHtml(group)}</div>`
       )
@@ -1433,7 +1433,7 @@
           <div class="hint">本身耐久就低的裝備另外設門檻：類型或裝備名稱=耐久，「、」分隔；名稱寫一部分就對得到，名稱比類型優先。有寫到的裝備不管角色個別設定，都照這裡的換</div>
           <label class="row"><input data-field="equipApiSameName" type="checkbox" style="flex:none;width:auto"> 只換同名裝備（不勾＝同類型都可以）</label>
           <label class="row"><input data-field="equipApiPauseWhenEmpty" type="checkbox" style="flex:none;width:auto"> 沒有可替換的裝備就暫停</label>
-          <label class="row"><input data-field="equipEmptyLeaveParty" type="checkbox" style="flex:none;width:auto"> 組隊中沒有可替換的裝備就<b>離開隊伍</b>（隊友在打、自己沒開掛機也會）</label>
+          <label class="row"><input data-field="equipEmptyLeaveParty" type="checkbox" style="flex:none;width:auto"> 組隊中沒有可替換的裝備就<b>離開隊伍</b>（隊友在打、自己沒開狩獵也會）</label>
           <label class="row"><input data-field="equipEmptyMoveEnabled" type="checkbox" style="flex:none;width:auto"> 沒有可替換的裝備就改去（勾了就不暫停）</label>
           <div class="row">${escapeTargetHtml('equipEmpty')}</div>
           <div class="subhead">要換裝的角色</div>
@@ -1493,7 +1493,7 @@
 
     <div data-tab="pause">
       <label>緊急暫停：任一條血條低於 ${numberInput('healthPausePercent', 'min="0" max="100"')}%（要比補血門檻低）</label>
-      <label>原地掛機前任一條體力低於 ${numberInput('resourcePausePercent', 'min="0" max="100"')}% 就暫停（0＝不檢查；休息中不檢查）</label>      <label class="row"><input data-field="deathPauseEnabled" type="checkbox" style="flex:none;width:auto"> 有人死亡（任一條血條血量 0）就暫停</label>
+      <label>原地狩獵前任一條體力低於 ${numberInput('resourcePausePercent', 'min="0" max="100"')}% 就暫停（0＝不檢查；休息中不檢查）</label>      <label class="row"><input data-field="deathPauseEnabled" type="checkbox" style="flex:none;width:auto"> 有人死亡（任一條血條血量 0）就暫停</label>
       <label class="row"><input data-field="expPauseEnabled" type="checkbox" style="flex:none;width:auto"> 經驗 ≥
         ${numberInput('expPausePercent', 'min="0" max="100" step="0.1"')}% 就暫停（等你手動練等）</label>
       <div class="row">經驗條<input data-field="expSelectors" placeholder="逐條按「加入」"><button data-pick="expSelectors" data-pick-mode="ratio-append">加入</button><button data-clear="expSelectors">清除</button></div>
@@ -1509,10 +1509,10 @@
       <label>每種異常最多吃 ${numberInput('huntCureMaxUses', 'min="1" max="20"')} 次</label>
       <div class="hint">異常名稱=道具名稱，「、」分隔；名稱前加「重度／中度／輕度」就只在那個程度吃。開始吃之後降到較輕的程度也會繼續照表吃。吃到上限還沒好、或沒有藥，才照上面的提醒／暫停</div>
       <div class="row">撿到稀有道具提醒<input data-field="lootRareNames" placeholder="名稱包含這些字就提醒，逗號分隔"></div>
-      <label class="row"><input data-field="lootRarePause" type="checkbox" style="flex:none;width:auto"> 撿到稀有道具時暫停掛機（沒勾就照下面的方式提醒）</label>
+      <label class="row"><input data-field="lootRarePause" type="checkbox" style="flex:none;width:auto"> 撿到稀有道具時暫停狩獵（沒勾就照下面的方式提醒）</label>
       <div class="row">稀有道具提醒<select data-field="lootRareAlert" style="flex:1;min-width:0;padding:2px;color:#fff;background:#2a2a30;border:1px solid #44444c;border-radius:5px"><option value="toast">右下角＋系統通知（有聲音）</option><option value="silent">右下角＋系統通知（不出聲）</option><option value="off">不提醒</option></select></div>
       <fieldset class="group">
-        <legend>避難：換關卡掛機</legend>
+        <legend>避難：換關卡狩獵</legend>
         <label class="row"><input data-field="healthEscapeEnabled" type="checkbox" style="flex:none;width:auto"> 血量低於上面「緊急暫停」的 % 時，不暫停、改去</label>
         <div class="row">${escapeTargetHtml('healthEscape')}</div>
         <label class="row"><input data-field="playerEscapeEnabled" type="checkbox" style="flex:none;width:auto"> 同地圖有危險玩家時離開</label>
@@ -1524,9 +1524,9 @@
         <div class="row">白名單<input data-field="playerWhitelist" placeholder="不用躲的玩家暱稱或 ID，逗號分隔"></div>
         <div class="hint">白名單優先：名單上的玩家就算紅名、擊殺數超過、也在黑名單，都不會躲</div>
         <div class="row">不理會的關卡<input data-field="playerIgnoreStages" placeholder="例：大草原1-3、黑暗山洞1-3"></div>
-        <div class="row"><label style="flex:none"><input data-field="playerReturnEnabled" type="checkbox" style="width:auto"> 躲開後</label> ${numberInput('playerReturnMinutes', 'min="1"')} 分鐘沒再遇到危險玩家，就走回原本掛機的關卡</div>
+        <div class="row"><label style="flex:none"><input data-field="playerReturnEnabled" type="checkbox" style="width:auto"> 躲開後</label> ${numberInput('playerReturnMinutes', 'min="1"')} 分鐘沒再遇到危險玩家，就走回原本狩獵的關卡</div>
         <div class="hint">不理會的關卡寫法：「大草原1-3」＝大草原第 1～3 關；「1-2」＝每個區域的第 1、2 關；「老鼠洞」＝整個老鼠洞；多個用逗號或頓號分開</div>
-        <div class="hint">觸發時把「移動」頁的目標改成這裡並打開輔助移動，走過去後照常掛機。血量：到了避難關卡血量還是低才暫停（死亡照樣馬上暫停）。玩家：每 15 秒看一次同地圖的玩家（城鎮不看）；移動途中路過的關卡不管，到了目標關卡才看；分支退到入口之前會回到母區域；退到第 1 關還有就只提醒</div>
+        <div class="hint">觸發時把「移動」頁的目標改成這裡並打開輔助移動，走過去後照常狩獵。血量：到了避難關卡血量還是低才暫停（死亡照樣馬上暫停）。玩家：每 15 秒看一次同地圖的玩家（城鎮不看）；移動途中路過的關卡不管，到了目標關卡才看；分支退到入口之前會回到母區域；退到第 1 關還有就只提醒</div>
       </fieldset>
       <label class="row"><input data-field="verifyEnabled" type="checkbox" style="flex:none;width:auto"> 畫面出現驗證框就暫停</label>
       <div class="row">關鍵字<input data-field="verifyKeyword" placeholder="驗證框上的文字"></div>
@@ -1546,7 +1546,7 @@
       <div class="row">鎖定的按鈕<input data-field="buttonLockNames" placeholder="小視窗按鈕上的字，例：回城、前行、後退"></div>
       <label>小視窗裡裝備耐久低於 ${numberInput('miniLowDurability', 'min="0" style="flex:none;width:60px"')} 標紅（0＝不標）</label>
       <div class="row"><label style="flex:none"><input data-field="miniShowDamage" type="checkbox" style="width:auto"> 小視窗顯示輸出佔比</label><label style="flex:none"><input data-field="miniShowLoot" type="checkbox" style="width:auto"> 掉落</label></div>
-      <label class="row"><input data-field="assistModeEnabled" type="checkbox" style="flex:none;width:auto"> <b>輔助模式</b>：只留手動打怪用的（補給、解異常、換裝、小視窗、統計），掛機、鍛造、挖礦、購卡的分頁和按鈕都收起來，而且會停掉、不能啟動</label>
+      <label class="row"><input data-field="assistModeEnabled" type="checkbox" style="flex:none;width:auto"> <b>輔助模式</b>：只留手動打怪用的（補給、解異常、換裝、小視窗、統計），狩獵、鍛造、挖礦、購卡的分頁和按鈕都收起來，而且會停掉、不能啟動</label>
       <fieldset class="group">
         <legend>外觀</legend>
         <label class="row"><input data-field="cinnamonTheme" type="checkbox" style="flex:none;width:auto"> 風格2（下面的顏色、背景圖要勾這個才有用）</label>
@@ -1574,7 +1574,7 @@
       <label class="row"><input data-field="pageReportEnabled" type="checkbox" style="flex:none;width:auto"> 狩獵頁、戰報詳情頁顯示「🎁 本場掉落・狀態」和「📜 戰報內容」</label>
       <label class="row"><input data-field="pageReportHideGame" type="checkbox" style="flex:none;width:auto"> 同時收起遊戲原本的戰報（可以在上面按「顯示原本的」臨時打開）</label>
       <div class="row">紀錄區 ${pickButtonHtml('combatSelector', '選取', { mode: 'log' })} ${clearButtonHtml(['combatSelector'])}</div>
-      <div class="hint">原地掛機後會直接讀 /api/hunt 回傳的戰報，不用選取；只有讀不到 API 時才用下面的紀錄區或標題文字找畫面</div>
+      <div class="hint">原地狩獵後會直接讀 /api/hunt 回傳的戰報，不用選取；只有讀不到 API 時才用下面的紀錄區或標題文字找畫面</div>
       <div class="row">紀錄標題<input data-field="combatKeyword" placeholder="戰鬥紀錄最上面那行字"></div>
       <div data-role="combat-stats"></div>
       <div data-role="combat-anomalies"></div>
@@ -1723,7 +1723,7 @@
       <div class="row">立即收礦 <select data-role="mining-collect-site" style="flex:1;min-width:0;padding:3px;color:#fff;background:#2a2a30;border:1px solid #44444c;border-radius:5px"><option value="0">全部地點</option><option value="1">砂石場</option><option value="2">森林區</option><option value="3">鐵礦山</option><option value="4">阿嬤寶山</option></select>
         <label style="flex:none"><input data-role="mining-collect-foreman" type="checkbox" checked style="width:auto"> 先派工頭</label><button data-action="mining-collect">收礦</button></div>
       <div class="hint">馬上收正在挖的角色，一個地點一個地點收（未滿 3 分鐘的收不了）；勾「先派工頭」又有設工頭的話，每個地點先讓工頭進去 3 分鐘再收，收完收回工頭再換下一個地點。有在跑「開始挖礦」的話，收完會照設定再出發</div>
-      <div class="hint">選了地點的角色在城裡閒著就去挖（狩獵隊伍、鍛造佇列裡的角色不會被拿去），時間到收礦再出發；遊戲規定至少挖 3 分鐘。可以跟掛機、鍛造同時跑</div>
+      <div class="hint">選了地點的角色在城裡閒著就去挖（狩獵隊伍、鍛造佇列裡的角色不會被拿去），時間到收礦再出發；遊戲規定至少挖 3 分鐘。可以跟狩獵、鍛造同時跑</div>
       <div class="row">挖 ${numberInput('miningIntervalHours', 'min="0.1" step="0.5"')} 小時收一次再挖（每次前後飄 ${numberInput('miningIntervalJitterPercent', 'min="0" max="50"')} %）</div>
       <div class="row"><label style="flex:none"><input data-field="miningBuffEnabled" type="checkbox" style="width:auto"> 出發前用效率道具</label><input data-field="miningBuffItems" placeholder="魔爪、保力達蠻牛" style="flex:1;min-width:0"></div>
       <div class="hint">勾了之後在最下面「角色」清單每個角色右邊勾「道具」，只有勾的角色會用。還有效（剩 10 分鐘以上）就不用；只用效果寫挖礦、伐木、效率的。工頭不用</div>
@@ -1826,8 +1826,8 @@
       <div class="row">對象帳號<select data-role="transfer-target" style="flex:1;min-width:0;padding:3px;color:#fff;background:#2a2a30;border:1px solid #44444c;border-radius:5px"></select><button data-action="transfer-refresh">重新讀取</button></div>
       <div class="row">或輸入對方帳號 ID<input data-role="transfer-target-id" type="number" min="1" placeholder="對方面板上看得到" style="width:110px;flex:none"></div>
       <div class="hint" data-role="transfer-me"></div>
-      <div class="row">多開輪流時轉移<select data-field="transferTurnMode" style="flex:none;padding:2px;color:#fff;background:#2a2a30;border:1px solid #44444c;border-radius:5px"><option value="human">優先＋模擬真人</option><option value="fast">優先＋最快</option></select></div>
-      <div class="hint">（主流程勾了「多開輪流」才有用）兩個帳號都在中繼站上轉移時，所有帳號的掛機、鍛造請求先停著，只讓轉移的兩邊動作，做完輔助接著跑。模擬真人：兩個視窗之間切換隔 0.6～1.5 秒，掛單到買下約 1～3 秒；最快：不隔，約 1 秒內</div>
+      <div class="row">多開輪流時轉移<select data-field="transferTurnMode" style="flex:none;padding:2px;color:#fff;background:#2a2a30;border:1px solid #44444c;border-radius:5px"><option value="human">優先＋一般節奏</option><option value="fast">優先＋最快</option></select></div>
+      <div class="hint">（主流程勾了「多開輪流」才有用）兩個帳號都在中繼站上轉移時，所有帳號的狩獵、鍛造請求先停著，只讓轉移的兩邊動作，做完輔助接著跑。一般節奏：兩個視窗之間切換隔 0.6～1.5 秒，掛單到買下約 1～3 秒；最快：不隔，約 1 秒內</div>
       <fieldset class="group">
         <legend>轉金幣給對方</legend>
         <div class="row">金額 <input data-role="transfer-amount" type="number" min="1" style="width:100px;flex:none"> <button data-action="transfer-money" style="font-weight:bold">轉出</button></div>
@@ -1841,7 +1841,7 @@
         <div class="row"><select data-role="transfer-hero" style="flex:1;min-width:0;padding:3px;color:#fff;background:#2a2a30;border:1px solid #44444c;border-radius:5px"></select></div>
         <div class="row">免問的帳號 ID<input data-field="transferTrustedIds" placeholder="自己的其他帳號，逗號分隔" style="flex:1;min-width:0"></div>
         <div class="row">價格 <input data-role="transfer-hero-price" type="number" min="1" style="width:100px;flex:none"> <button data-action="transfer-hero" style="font-weight:bold">掛單並讓對方買</button></div>
-        <div class="hint">價格是對方要付的錢（會轉到這個帳號）。按下去會先跳確認；對方沒待命就不掛單，掛上去 20 秒內沒被買走會輔助撤回。對方不在中繼站上就走雲端：對方要勾「接受雲端轉帳」，兩邊的掛機、鍛造先停下來等（最多約 2.5 分鐘），完成後輔助恢復。收到雲端轉角色會跳視窗問要不要接受（要付錢），80 秒沒按就拒絕；「免問的帳號 ID」填自己的其他帳號就不用每次按</div>
+        <div class="hint">價格是對方要付的錢（會轉到這個帳號）。按下去會先跳確認；對方沒待命就不掛單，掛上去 20 秒內沒被買走會輔助撤回。對方不在中繼站上就走雲端：對方要勾「接受雲端轉帳」，兩邊的狩獵、鍛造先停下來等（最多約 2.5 分鐘），完成後輔助恢復。收到雲端轉角色會跳視窗問要不要接受（要付錢），80 秒沒按就拒絕；「免問的帳號 ID」填自己的其他帳號就不用每次按</div>
       </fieldset>
       <div data-role="transfer-log" class="hint"></div>
     </div>
@@ -1881,12 +1881,12 @@
 
     <div data-tab="cardBuy">
       <div class="row"><label style="flex:1"><input data-field="cardBuyEnabled" type="checkbox" style="width:auto"> <b>看拍賣場英雄</b></label><select data-field="cardWatchMode" style="flex:none;padding:2px;color:#fff;background:#2a2a30;border:1px solid #44444c;border-radius:5px"><option value="passive">被動（不多發請求）</option><option value="active">主動查（搶卡用）</option></select></div>
-      <div class="hint">被動：你在遊戲開拍賣場的英雄頁、切回這個視窗，或停在人口販子頁時，遊戲抓到清單就順便比對，伺服器看到的跟一般玩家一樣。主動：自己去查，要搶卡時才開；每次照真人刷新的樣子，先切到裝備／道具／礦物其中一頁，隔 0.6～2.5 秒再切回英雄</div>
+      <div class="hint">被動：你在遊戲開拍賣場的英雄頁、切回這個視窗，或停在人口販子頁時，遊戲抓到清單就順便比對，不會多送請求。主動：自己去查，要搶卡時才開；每次先切到裝備／道具／礦物其中一頁，隔 0.6～2.5 秒再切回英雄</div>
       <div class="hint">操作：<span data-role="card-buy-log"></span></div>
       <fieldset class="group">
         <legend>主動查（選「主動查」時才用）</legend>
         <div class="row">每 <input data-field="cardBuyIntervalSeconds" type="number" min="10" style="width:50px;flex:none"> ～ <input data-field="cardBuyIntervalMaxSeconds" type="number" min="10" style="width:50px;flex:none"> 秒查一次</div>
-        <div class="hint">像人刷商店：間隔大多靠近短的、偶爾拉長；連查 3～8 次後休息 5～20 分鐘</div>
+        <div class="hint">刷新節奏：間隔大多靠近短的、偶爾拉長；連查 3～8 次後休息 5～20 分鐘</div>
         <div class="row">只在 <input data-field="cardActiveHours" placeholder="留空＝整天" style="width:110px;flex:none"> 點查（例：8-24、20-2）</div>
         <div class="row">開 <input data-field="cardActiveMinutes" type="number" min="0" style="width:50px;flex:none"> 分鐘後輔助切回被動（0＝不切）</div>
         <div class="row"><span data-role="card-buy-next" class="hint" style="flex:1"></span><button data-action="card-buy-check-now" title="不管模式和間隔，馬上查一次">立即查</button></div>
@@ -2546,7 +2546,7 @@
     const on = assistModeOn();
     panel.toggleAttribute('data-assist', on);
     if (on) {
-      if (state.running) stop('輔助模式：已停止掛機');
+      if (state.running) stop('輔助模式：已停止狩獵');
       if (forgeRunner.running) stopForgeRunner('輔助模式：已停止鍛造');
       if (miningRunner.running) stopMiningRunner('輔助模式：已停止挖礦');
       if (practiceRunner.running) stopPracticeRunner('輔助模式：已停止修練');
@@ -4851,7 +4851,7 @@
   function pauseScriptsForTransfer() {
     const huntWasRunning = state.running && !state.forgeMode;
     const forgeWasRunning = (state.running && state.forgeMode) || forgeRunner.running;
-    if (state.running) stop('轉移角色中，掛機先停下');
+    if (state.running) stop('轉移角色中，狩獵先停下');
     if (forgeRunner.running) stopForgeRunner('轉移角色中，鍛造先停下');
     let resumed = false;
     return () => {
@@ -4928,7 +4928,7 @@
         `確定把「${hero.name}」（Lv ${hero.lv} ${hero.type}）以 $${price.toLocaleString()} 掛上拍賣，由「${target.nickname}」買走？\n\n會先讓對方待命，確定對方準備好才掛單，對方一看到就買（空窗約 1 秒）；${TRANSFER_SOLD_WAIT_MILLISECONDS / 1000} 秒內沒被買走會輔助撤回。\n${
           viaRelay
             ? '對方在中繼站上，幾秒內完成。'
-            : `對方不在中繼站上，透過雲端傳話：對方要勾「接受雲端轉帳」。兩邊的掛機、鍛造會先停下來等（最多約 ${TRANSFER_CLOUD_HERO_WAIT_MILLISECONDS / 60000} 分鐘），完成後輔助恢復。`
+            : `對方不在中繼站上，透過雲端傳話：對方要勾「接受雲端轉帳」。兩邊的狩獵、鍛造會先停下來等（最多約 ${TRANSFER_CLOUD_HERO_WAIT_MILLISECONDS / 60000} 分鐘），完成後輔助恢復。`
         }`
       ))
     ) {
@@ -4988,7 +4988,7 @@
     try {
       await armTransfer({ kind: 'heroes', token: request.token, price: request.amount, sellerId: request.from, waitMilliseconds: TRANSFER_CLOUD_HERO_WAIT_MILLISECONDS, onEnd: resume });
       await postTransferEvent(settings, request, 'armed');
-      transferLog(`雲端轉角色：待命買「${request.mine}」（$${request.amount.toLocaleString()}），掛機、鍛造先停下`);
+      transferLog(`雲端轉角色：待命買「${request.mine}」（$${request.amount.toLocaleString()}），狩獵、鍛造先停下`);
     } catch (error) {
       if (transferWatch.arm && transferWatch.arm.token === request.token) disarmTransfer(`雲端轉角色失敗：${error.message}`);
       resume();
@@ -5035,7 +5035,7 @@
     switch (command.type) {
       case 'start':
         start(false);
-        return '開始掛機';
+        return '開始狩獵';
       case 'forge':
         start(true);
         return '開始鍛造';
@@ -5045,8 +5045,8 @@
         stopMiningRunner('總覽頁按了停止');
         return '停止';
       case 'stop-hunt':
-        if (state.running && !state.forgeMode) stop('總覽頁停止掛機');
-        return '停止掛機';
+        if (state.running && !state.forgeMode) stop('總覽頁停止狩獵');
+        return '停止狩獵';
       case 'mine':
         startMiningRunner();
         return '開始挖礦';
@@ -5099,7 +5099,7 @@
       case 'resume':
         clearAlert();
         start(state.forgeMode);
-        return `解除警報並重新${state.forgeMode ? '鍛造' : '掛機'}`;
+        return `解除警報並重新${state.forgeMode ? '鍛造' : '狩獵'}`;
       case 'target':
         setPanelField('stageEnabled', true);
         setPanelField('stageTargetArea', String(command.area || '').trim());
@@ -6426,7 +6426,7 @@
     const who = `${label}（${hero ? hero.name : heroId}）`;
     const skipUntilNextAction = (message) => {
       state.itemUsedSlots.add(`${group.id}:${index}`);
-      setStatus(`${label}：${message}，這次掛機前先不補`);
+      setStatus(`${label}：${message}，這次狩獵前先不補`);
       logItemUse(`${who} ✗ ${message}`);
       finish();
     };
@@ -6498,7 +6498,7 @@
       outcome = group.id === 'forge' ? '沒有可用的體力道具，這次直接開爐' : '沒有可用的道具，稍後全隊休息';
     } else {
       state.itemUsedSlots.add(`${group.id}:${index}`);
-      outcome = `送出 ${settings[groupKey(group.id, 'MaxUses')]} 次仍未達 ${targetPercent}%，這次掛機前先不補`;
+      outcome = `送出 ${settings[groupKey(group.id, 'MaxUses')]} 次仍未達 ${targetPercent}%，這次狩獵前先不補`;
     }
     setStatus(`${label}：${outcome}（${summary}）`);
     logItemUse(`${who} ＝ ${outcome}（${summary}）`);
@@ -7440,7 +7440,7 @@
       if (runId !== state.runId) return;
       if (!closed) {
         state.itemUsedSlots.add(`${group.id}:${index}`);
-        setStatus(`${label}：道具介面關不掉，怕吃到別的角色的藥，這次掛機前先不使用（請替每條設定各自的 X）`);
+        setStatus(`${label}：道具介面關不掉，怕吃到別的角色的藥，這次狩獵前先不使用（請替每條設定各自的 X）`);
         continueAfterItem(settings);
         return;
       }
@@ -7449,7 +7449,7 @@
 
     if (!clickBySelector(settings[slotKey(group.id, 'Slot', index)])) {
       state.itemUsedSlots.add(`${group.id}:${index}`);
-      setStatus(`${label}：找不到道具欄，這次掛機前先略過`);
+      setStatus(`${label}：找不到道具欄，這次狩獵前先略過`);
       continueAfterItem(settings);
       return;
     }
@@ -7516,7 +7516,7 @@
     } else {
       // 有回升但沒到目標，多半是道具快用完，這次掛機前先跳過這列，免得一直重開道具欄
       state.itemUsedSlots.add(`${group.id}:${index}`);
-      setStatus(`${label}使用道具後仍未達 ${targetPercent}%，這次掛機前不再使用${closeNote}`);
+      setStatus(`${label}使用道具後仍未達 ${targetPercent}%，這次狩獵前不再使用${closeNote}`);
     }
     continueAfterItem(settings);
   }
@@ -7554,7 +7554,7 @@
     setPanelField('stageTargetArea', area);
     setPanelField('stageTargetNumber', stage);
     const label = targetLabel(readSettingsFromPanel());
-    const message = `${reason}，改去 ${label} 掛機`;
+    const message = `${reason}，改去 ${label} 狩獵`;
     setStatus(message);
     alertUser(message);
     return label;
@@ -7840,7 +7840,7 @@
       .filter(({ percent }) => typeof percent === 'number' && percent < settings.resourcePausePercent);
     if (!lowSlots.length) return false;
     const detail = lowSlots.map(({ percent, index }) => `第 ${index + 1} 條 ${Math.round(percent)}%`).join('、');
-    pauseWithAlert(`原地掛機前體力過低（${detail}，低於 ${settings.resourcePausePercent}%），可能是道具用完或補給失敗，請檢查`);
+    pauseWithAlert(`原地狩獵前體力過低（${detail}，低於 ${settings.resourcePausePercent}%），可能是道具用完或補給失敗，請檢查`);
     return true;
   }
 
@@ -7952,7 +7952,7 @@
     if (!forgeRunner.running || forgeRunner.captchaWaiting) return;
     forgeRunner.captchaWaiting = true;
     forgeRunner.captchaCheckedAt = 0;
-    forgeLog('掛機遇到活人驗證，鍛造也先停，完成後會輔助繼續');
+    forgeLog('狩獵遇到活人驗證，鍛造也先停，完成後會輔助繼續');
   }
 
   function pauseForCaptcha(settings) {
@@ -7995,7 +7995,7 @@
     state.running = true;
     state.forgeMode = forgeMode;
     rememberTabRole(forgeMode);
-    setStatus(`${reason}，輔助繼續${forgeMode ? '鍛造' : '掛機'}`);
+    setStatus(`${reason}，輔助繼續${forgeMode ? '鍛造' : '狩獵'}`);
     tick(settings);
   }
 
@@ -10814,7 +10814,7 @@
       setStatus(
         type
           ? `API ${type === 'forward' ? '前進' : '後退'}一層（${note || `目標第 ${settings.stageTargetNumber} 層`}）`
-          : `第 ${state.cycleCount + 1} 輪：API 原地掛機 ${state.clickCountA}/${settings.repeatCount}`
+          : `第 ${state.cycleCount + 1} 輪：API 原地狩獵 ${state.clickCountA}/${settings.repeatCount}`
       );
       scheduleApiHunt(settings, data && data.huntInfo);
     } catch (error) {
@@ -11151,7 +11151,7 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     );
     setMiniPart(
       'mini-note',
-      escapeHtml(scriptHunting ? '插件正在掛機，要手動先按停止' : miniWindow.busy || (manualSupply.equipping ? '換裝中，換好才能打' : miniWindow.note))
+      escapeHtml(scriptHunting ? '插件正在狩獵，要手動先按停止' : miniWindow.busy || (manualSupply.equipping ? '換裝中，換好才能打' : miniWindow.note))
     );
   }
 
@@ -11692,7 +11692,7 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     if (!apiHunt && settings.selectorC && !state.clickedC) {
       if (clickBySelector(settings.selectorC)) {
         state.clickedC = true;
-        setStatus(`第 ${state.cycleCount + 1} 輪：已點休息結束，稍後開始原地掛機`);
+        setStatus(`第 ${state.cycleCount + 1} 輪：已點休息結束，稍後開始原地狩獵`);
       } else {
         setStatus(`找不到「休息結束」按鈕，稍後重試`);
       }
@@ -11795,10 +11795,10 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
         clearItemSkips();
         state.clickCountA++;
         noteCheckinHunt();
-        setStatus(`第 ${state.cycleCount + 1} 輪：原地掛機 ${state.clickCountA}/${settings.repeatCount}`);
+        setStatus(`第 ${state.cycleCount + 1} 輪：原地狩獵 ${state.clickCountA}/${settings.repeatCount}`);
       } else {
         // 找不到時不計次，下一輪再試，避免頁面還在載入時就把次數用掉
-        setStatus(`找不到「原地掛機」按鈕，稍後重試`);
+        setStatus(`找不到「原地狩獵」按鈕，稍後重試`);
       }
       scheduleNext(settings);
       return;
@@ -11819,7 +11819,7 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
   // 全隊休息之後：算一輪，要循環就等一下再開始下一輪
   function finishCycle(settings) {
     state.cycleCount++;
-    const reason = state.needRest ? '沒有道具' : `原地掛機 ${state.clickCountA} 次`;
+    const reason = state.needRest ? '沒有道具' : `原地狩獵 ${state.clickCountA} 次`;
     if (settings.loop) {
       state.clickCountA = 0;
       state.clickedC = false;
@@ -12223,7 +12223,7 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
   function start(forgeMode = false) {
     const settings = readSettingsFromPanel();
     if (settings.assistModeEnabled) {
-      setStatus('輔助模式開著，不會掛機或鍛造（到「其他 → 提醒」取消勾選）');
+      setStatus('輔助模式開著，不會狩獵或鍛造（到「其他 → 提醒」取消勾選）');
       return;
     }
     if (forgeMode && settings.forgeByApiEnabled) {
@@ -12242,7 +12242,7 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
         return;
       }
     } else if (!settings.huntByApiEnabled && (!settings.selectorA || !settings.selectorB)) {
-      setStatus('請先在「主流程」設定原地掛機與全隊休息按鈕');
+      setStatus('請先在「主流程」設定原地狩獵與全隊休息按鈕');
       return;
     }
     saveSettings(settings);
@@ -12849,7 +12849,7 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     } else if (action === 'enlarge') {
       setEnlarged(!panel.hasAttribute('data-enlarged'));
     } else if (action === 'close') {
-      const message = '關閉後這個分頁的插件全部停止（掛機、鍛造、監控、總覽回報、輔助更新），總覽頁也不會再顯示這個分頁；只保留角色成長值紀錄。重新整理頁面才會恢復。要關閉嗎？';
+      const message = '關閉後這個分頁的插件全部停止（狩獵、鍛造、監控、總覽回報、輔助更新），總覽頁也不會再顯示這個分頁；只保留角色成長值紀錄。重新整理頁面才會恢復。要關閉嗎？';
       if (window.confirm(message)) shutDownTab();
     } else if (action === 'stop') {
       stop('已停止');
@@ -13841,7 +13841,7 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
       if (!rows.length) {
         const hint = document.createElement('div');
         hint.style.cssText = 'color:#78716c;padding:2px 0;';
-        hint.textContent = '還沒有記到地點的升級。之後掛機中升級會記下在哪一關升的。';
+        hint.textContent = '還沒有記到地點的升級。之後狩獵中升級會記下在哪一關升的。';
         box.appendChild(hint);
         return box;
       }
@@ -23828,7 +23828,7 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
         if (await sendForeman(settings, foreman, data, opened, site, true)) reparked.push(foreman);
       } catch (error) {
         if (error.captchaRequired) throw error;
-        done.push(`工頭 ${foreman.name} 再進去掛機失敗：${error.message}`);
+        done.push(`工頭 ${foreman.name} 再進去駐守失敗：${error.message}`);
       }
     }
     return reparked;
@@ -23876,11 +23876,11 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
         const joined = mobile.length ? await sendForemen(settings, mobile, data, opened, site, done) : [];
         crew = crew.filter((foreman) => !mobile.includes(foreman) || joined.includes(foreman));
         if (joined.length) {
-          miningLog(`工頭 ${foremanNames(joined)} 進${siteName}，收回在這裡掛機的 ${foremanNames(here)}`);
+          miningLog(`工頭 ${foremanNames(joined)} 進${siteName}，收回在這裡駐守的 ${foremanNames(here)}`);
           const back = await collectForemen(settings, here, data, opened, '請手動收，放太久會死');
           const lastSite = siteIndex === sites.length - 1;
           const reparked = lastSite ? await reparkForemen(settings, back, data, opened, site, done) : [];
-          if (reparked.length) done.push(`工頭 ${foremanNames(reparked)} 收完馬上再進${siteName}掛機`);
+          if (reparked.length) done.push(`工頭 ${foremanNames(reparked)} 收完馬上再進${siteName}駐守`);
           if (!lastSite) back.forEach((foreman) => repark.push({ id: foreman.id, site }));
           crew = [...crew.filter((foreman) => !here.includes(foreman)), ...back.filter((foreman) => !reparked.includes(foreman))];
           sent = joined;
@@ -23899,7 +23899,7 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
         if (pullBack.length) {
           const from = [...new Set(pullBack.map((foreman) => MINING_SITES[foremanParkedSite(data, foreman)]))].join('、');
           const back = await collectForemen(settings, pullBack, data, opened, '請手動收');
-          if (back.length) done.push(`收回在${from}掛機的工頭 ${foremanNames(back)}`);
+          if (back.length) done.push(`收回在${from}駐守的工頭 ${foremanNames(back)}`);
           crew = [...crew.filter((foreman) => !pullBack.includes(foreman)), ...back];
         }
         const mobile = crew.filter((foreman) => !foremanParkedSite(data, foreman));
@@ -23942,7 +23942,7 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
       const foreman = crew.find((item) => item.id === id);
       if (!foreman) continue;
       const reparked = await reparkForemen(settings, [foreman], data, opened, site, done);
-      if (reparked.length) done.push(`工頭 ${foreman.name} 跟著收完其他地點，回${MINING_SITES[site] || '不明地點'}掛機`);
+      if (reparked.length) done.push(`工頭 ${foreman.name} 跟著收完其他地點，回${MINING_SITES[site] || '不明地點'}駐守`);
     }
     return done;
   }
@@ -24710,13 +24710,13 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
         }
         if (!canCompleteNow(foreman, Date.now())) return [];
         await collectForeman(settings, foreman, data, opened);
-        return [`工頭 ${foreman.name} 在${MINING_SITES[record.site] || ''}${moved ? '掛機，平時改了，先收回來' : '掛太久，先收回來'}`];
+        return [`工頭 ${foreman.name} 在${MINING_SITES[record.site] || ''}${moved ? '駐守，平時改了，先收回來' : '掛太久，先收回來'}`];
       }
       if (site === FOREMAN_TRAIN_SITE) return trainForeman(settings, foreman, data, opened);
       if (!MINING_SITES[site]) return [];
       if (foremanRecord(data, foreman) || foreman.actionState !== 0) return [];
       if (!(await sendForeman(settings, foreman, data, opened, site, true))) return [];
-      return [`工頭 ${foreman.name} 去${MINING_SITES[site]}掛機`];
+      return [`工頭 ${foreman.name} 去${MINING_SITES[site]}駐守`];
     } catch (error) {
       if (error.captchaRequired) throw error;
       return [`工頭 ${foreman.name}：${error.message}`];
@@ -25046,7 +25046,7 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     const selectStyle = 'flex:none;max-width:130px;padding:3px;color:#fff;background:#2a2a30;border:1px solid #44444c;border-radius:5px';
     const parkSelect = (hero) => {
       const current = foremanParkSite(settings, hero.id);
-      const options = [[0, '平時回城'], [FOREMAN_TRAIN_SITE, '平時修練'], ...Object.entries(MINING_SITES).map(([site, name]) => [Number(site), `平時在${name}掛機`])];
+      const options = [[0, '平時回城'], [FOREMAN_TRAIN_SITE, '平時修練'], ...Object.entries(MINING_SITES).map(([site, name]) => [Number(site), `平時在${name}駐守`])];
       return `<select data-mining-foreman-park="${hero.id}" style="${selectStyle}">${options
         .map(([value, name]) => `<option value="${value}" ${value === current ? 'selected' : ''}>${name}</option>`)
         .join('')}</select>`;
@@ -25063,7 +25063,7 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
           return `<span style="display:inline-block;margin:1px 4px 1px 0;padding:0 2px 0 7px;border-radius:9px;background:#3a3420;color:#facc15">${escapeHtml(hero ? hero.name : `#${id}`)}<button data-mining-foreman-remove="${id}" title="不當工頭" style="margin-left:3px;padding:0 5px;border:0;background:none;color:#facc15;cursor:pointer">✕</button></span>`;
         })
         .join('')}</div>` : ''}
-      <div class="hint" style="margin-top:0">收礦時一個地點一個地點收：所有工頭一起先進那個地點 3 分鐘，把那裡的人全部收完（不管挖了多久）就收回工頭，再換下一個地點。工頭可以設好幾個，不能進場的（打怪、鍛造、異常…）那次就不帶；工頭不算挖礦角色。<br>每個工頭的「平時」在下面工頭那一列各自選。平時在某地掛機：沒事時待在那裡；收礦時有工頭掛機的地點先收：其他工頭先進去接手、收回掛機的工頭並讓他馬上再進去掛機，再收那裡的人（不用等 3 分鐘），收完馬上再進去挖；接手的工頭再一起去其他地點；只有一個工頭時，他會先跟著去其他地點，一輪收完才回去掛機；掛太久（超過收礦間隔）也會收回來再進去。<br>平時修練：沒事時去修練，要收礦才結束修練帶進礦場，收完再回去修練</div>`;
+      <div class="hint" style="margin-top:0">收礦時一個地點一個地點收：所有工頭一起先進那個地點 3 分鐘，把那裡的人全部收完（不管挖了多久）就收回工頭，再換下一個地點。工頭可以設好幾個，不能進場的（打怪、鍛造、異常…）那次就不帶；工頭不算挖礦角色。<br>每個工頭的「平時」在下面工頭那一列各自選。平時在某地駐守：沒事時待在那裡；收礦時有工頭駐守的地點先收：其他工頭先進去接手、收回駐守的工頭並讓他馬上再進去駐守，再收那裡的人（不用等 3 分鐘），收完馬上再進去挖；接手的工頭再一起去其他地點；只有一個工頭時，他會先跟著去其他地點，一輪收完才回去駐守；掛太久（超過收礦間隔）也會收回來再進去。<br>平時修練：沒事時去修練，要收礦才結束修練帶進礦場，收完再回去修練</div>`;
     box.innerHTML = data.heroes.length
       ? foremanRow + data.heroes
           .slice()
@@ -26035,7 +26035,7 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     else if (lastHunt.place && places.includes(lastHunt.place)) select.value = lastHunt.place;
     const box = panel.querySelector('[data-role="hunt-stats"]');
     if (!places.length) {
-      box.innerHTML = '<div class="hint">掛機打幾場之後就會開始統計</div>';
+      box.innerHTML = '<div class="hint">狩獵打幾場之後就會開始統計</div>';
       return;
     }
     const rows = places

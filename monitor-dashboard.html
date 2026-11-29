@@ -145,10 +145,10 @@
     ['healthTargetPercent', '血量補到 %'],
     ['resourceThresholdPercent', '體力低於 %'],
     ['resourceTargetPercent', '體力補到 %'],
-    ['repeatCount', '掛機幾次後休息'],
+    ['repeatCount', '狩獵幾次後休息'],
     ['loopDelaySeconds', '休息後幾秒重新循環'],
-    ['intervalMinSeconds', '掛機間隔最短秒'],
-    ['intervalMaxSeconds', '掛機間隔最長秒'],
+    ['intervalMinSeconds', '狩獵間隔最短秒'],
+    ['intervalMaxSeconds', '狩獵間隔最長秒'],
   ];
   const cards = new Map();
   // 中繼站上目前的版本；分頁回報的版本跟它不同就標黃，一眼看出哪個分頁還沒更新
@@ -210,7 +210,7 @@
 
   // 縮小時只留一行重點：狩獵看位置與最低血量，鍛造看進度
   function briefText(data) {
-    // 同一個分頁一邊打怪一邊鍛造時，鍛造分頁也要看得到在哪裡掛機
+    // 同一個分頁一邊打怪一邊鍛造時，鍛造分頁也要看得到在哪裡狩獵
     if (data.role === 'forge') return [data.huntRunning && data.location, data.forge && data.forge.progress ? `鍛造 ${data.forge.progress}` : ''].filter(Boolean).join('・');
     const lowest = data.heroes.reduce((min, hero) => Math.min(min, percent(hero.hp, hero.fullHp)), 100);
     return [data.location, data.heroes.length ? `最低血 ${Math.floor(lowest)}%` : ''].filter(Boolean).join('・');
@@ -273,7 +273,7 @@
     if (data.alert) return '<span class="badge bad">已暫停</span>';
     if (!data.running) return '<span class="badge stop">已停止</span>';
     // 新版會分開回報打怪、鍛造（同一個分頁可以一起跑）；舊版只看 forgeMode
-    const doing = 'huntRunning' in data ? [data.huntRunning ? '掛機中' : '', data.forgeRunning ? '鍛造中' : ''].filter(Boolean) : [data.forgeMode ? '鍛造中' : '掛機中'];
+    const doing = 'huntRunning' in data ? [data.huntRunning ? '狩獵中' : '', data.forgeRunning ? '鍛造中' : ''].filter(Boolean) : [data.forgeMode ? '鍛造中' : '狩獵中'];
     return `<span class="badge run">${doing.join('＋')}</span>`;
   }
 
@@ -738,7 +738,7 @@
   // 中繼站同步設定裡的主帳號（renderLow 更新）
   let mainAccountName = '';
 
-  // 掛機和 API 鍛造可以同時跑，各自開關；亮的是現在在跑的
+  // 狩獵和 API 鍛造可以同時跑，各自開關；亮的是現在在跑的
   function modeHtml(data) {
     if (!('huntRunning' in data)) return '';
     const isMain = mainAccountName && mainAccountName === data.nickname;
@@ -747,7 +747,7 @@
       ? `佇列 ${queue.queued} 角・欄位 ${queue.forging}/${queue.shops || '?'}${queue.limit ? `・已開 ${queue.started}/${queue.limit} 爐` : queue.started ? `・已開 ${queue.started} 爐` : ''}`
       : '';
     return `<div class="row mode">
-      <span class="hunt-only">掛機</span><button class="hunt-only ${data.huntRunning ? 'on' : ''}" data-command="start">開</button><button class="hunt-only" data-command="stop-hunt">停</button>
+      <span class="hunt-only">狩獵</span><button class="hunt-only ${data.huntRunning ? 'on' : ''}" data-command="start">開</button><button class="hunt-only" data-command="stop-hunt">停</button>
       <span>鍛造</span><button class="${data.forgeRunning ? 'on' : ''}" data-command="forge">開</button><button data-command="stop-forge">停</button>
       ${'miningRunning' in data ? `<span>挖礦</span><button class="${data.miningRunning ? 'on' : ''}" data-command="mine">開</button><button data-command="stop-mine">停</button>` : ''}
       ${queueText ? `<span class="muted">${escapeHtml(queueText)}</span>` : ''}
@@ -760,7 +760,7 @@
     return `<details>
       <summary>遠端操作</summary>
       <div class="row">
-        <button data-command="start">開始掛機</button><button data-command="forge">開始鍛造</button>
+        <button data-command="start">開始狩獵</button><button data-command="forge">開始鍛造</button>
         <button data-command="stop">停止</button><button data-command="resume" title="按掉警報，用原本的模式重新開始">解除並重開</button>
       </div>
       <div class="row">
