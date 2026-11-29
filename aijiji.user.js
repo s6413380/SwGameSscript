@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         愛吉吉
 // @namespace    local.auto-clicker
-// @version      6.39
+// @version      6.40
 // @description  原地狩獵 N 次後全隊休息，可輔助移動到目標關卡（含子區域與地形切換）；可鍛造；體力與血條低時輔助用道具補給；統計戰鬥傷害、治療、控制、擊殺
 // @match        https://myteam.swordgale.online/*
 // @grant        none
@@ -9360,13 +9360,18 @@
       const lines = container.innerText.split('\n').map((text) => text.trim()).filter(Boolean);
       return { lines, indented: null };
     }
-    const kept = rows.filter((row) => row.text);
+    const kept = rows.filter((row) => row.text && !isLuckyRow(row.element));
     // 縮排用相對的判斷：比最靠左的行多縮進去才算子行，整份戰報本身有左邊距也不會全部被當成子行
     const offsets = kept.map((row) => leftOffset(row.element));
     const minimumOffset = Math.min(...offsets);
     const indented = offsets.map((offset) => offset > minimumOffset);
     // 整份都沒有縮排就等於不知道分組，交給一般規則判斷（例如往回找做菜的人）
     return { lines: kept.map((row) => row.text), indented: indented.some(Boolean) ? indented : null };
+  }
+
+  // 遊戲把幸運事件畫成紫字（text-purple-400），見 battleInputOfReport
+  function isLuckyRow(element) {
+    return Boolean(element && (element.matches('.text-purple-400') || element.querySelector('.text-purple-400')));
   }
 
   function leftOffset(element) {
@@ -9439,7 +9444,15 @@
   }
 
   function battleInputOfReport(report) {
-    const messages = report.messages.filter((message) => String(message.m || '').trim());
+    // 紫字（s: 'lucky'）是幸運事件（「一名醉漢突然衝過來…」），不是我方出手；不拿掉的話打到敵人的那行會被當成召喚物，
+    // 傷害、招式都算進去。紅字（critical）要害、擊殺也在用，不能拿來判斷
+    let inLucky = false;
+    const messages = report.messages.filter((message) => {
+      if (!String(message.m || '').trim()) return false;
+      if (message.indent) return !inLucky;
+      inLucky = message.s === 'lucky';
+      return !inLucky;
+    });
     const lines = messages.map((message) => String(message.m).trim());
     // 群體技能的子行（第 1 擊、第 2 擊…）帶 indent，等同畫面上的縮排，交給解析器算在上面那行出手的人身上
     const indented = messages.map((message) => Boolean(message.indent));
@@ -9825,7 +9838,11 @@
     const id = report.id === undefined ? null : String(report.id);
     if (id !== null && skillDex.seen.includes(id)) return false;
     const { lines, indented, sides } = input || battleInputOfReport(report);
-    const { uses, otherNames, damaged } = splitOnce ? splitOnce() : splitSkillUses(lines, indented, sides);
+    const split = splitOnce ? splitOnce() : splitSkillUses(lines, indented, sides);
+    const { otherNames, damaged } = split;
+    // 召喚物（戰馬7、戰馬9…）不在戰報的 a 方名單，只是召喚它的人那招的效果，不當成角色記招式
+    const realHeroes = new Set(sides.party);
+    const uses = realHeroes.size ? split.uses.filter((use) => realHeroes.has(use.actor)) : split.uses;
     const present = new Set([...sides.party, ...uses.map((use) => use.actor)]);
     present.forEach((name) => {
       const hero = skillDex.heroes[name] || (skillDex.heroes[name] = { battles: 0, skills: {} });
@@ -9907,10 +9924,17 @@
               <td>${[...numbers.map(escapeHtml), ...effects].join('<br>') || `<span style="color:${SKILL_DEX_DIM}">沒看到效果</span>`}</td></tr>`;
           })
           .join('');
-        return `<details data-skill-dex-hero="${escapeHtml(name)}" ${open.has(name) ? 'open' : ''}><summary><b>${escapeHtml(name)}</b>（${Object.keys(hero.skills).length} 招，${hero.battles} 場）</summary>
+        return `<details data-skill-dex-hero="${escapeHtml(name)}" ${open.has(name) ? 'open' : ''}><summary><b>${escapeHtml(name)}</b>（${Object.keys(hero.skills).length} 招，${hero.battles} 場）<button data-action="skill-dex-delete" data-name="${escapeHtml(name)}" style="margin-left:6px;padding:0 6px" title="刪掉這一筆（例如召喚物、幸運事件被誤記成角色）">刪除</button></summary>
           <table class="combat"><tr><th>技能</th><th>次數</th><th>效果</th></tr>${rows}</table></details>`;
       })
       .join('');
+  }
+
+  function deleteSkillDexHero(name) {
+    if (!skillDex.heroes[name] || !window.confirm(`要從技能圖鑑刪掉「${name}」嗎？`)) return;
+    delete skillDex.heroes[name];
+    saveSkillDex();
+    renderSkillDex();
   }
 
   function resetSkillDex() {
@@ -12802,6 +12826,10 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
       resetCombatStats();
     } else if (action === 'reset-skill-dex') {
       resetSkillDex();
+    } else if (action === 'skill-dex-delete') {
+      // 按鈕在 <summary> 裡，不要順便展開／收起
+      event.preventDefault();
+      deleteSkillDexHero(event.target.dataset.name);
     } else if (action === 'copy-last-report') {
       copyCombatText(combatStats.lastReport, '上一場戰報');
     } else if (action === 'copy-anomalies') {
