@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         愛吉吉
 // @namespace    local.auto-clicker
-// @version      6.37
+// @version      6.38
 // @description  原地狩獵 N 次後全隊休息，可輔助移動到目標關卡（含子區域與地形切換）；可鍛造；體力與血條低時輔助用道具補給；統計戰鬥傷害、治療、控制、擊殺
 // @match        https://myteam.swordgale.online/*
 // @grant        none
@@ -1263,7 +1263,8 @@
       <div class="hint">開了之後原地狩獵、前進後退、全隊休息都直接打 API；補給、換裝請用 API 版。目標關卡只會在同一張地圖裡前進後退</div>
       <label>冷卻結束後再等 ${numberInput('huntReactMinSeconds', 'min="0" step="0.5"')} ～ ${numberInput('huntReactMaxSeconds', 'min="0" step="0.5"')} 秒（隨機）才打</label>
       <div class="hint">冷卻結束後隔一下才按。這是打怪頻率最大的變數：1～3 秒一輪約 13 秒，0.5～1.5 秒約快 8%。三個帳號輔助同步</div>
-      <label class="row"><input data-field="expBoostEnabled" type="checkbox" style="flex:none;width:auto"> <b>經驗加倍模式</b>：冷卻結束後只等 ${numberInput('expBoostReactMinSeconds', 'min="0" step="0.001"')} ～ ${numberInput('expBoostReactMaxSeconds', 'min="0" step="0.001"')} 秒就打 <span data-role="exp-boost-left" style="color:#fcd34d"></span></label>
+      <label class="row"><input data-field="expBoostEnabled" type="checkbox" style="flex:none;width:auto"> <b>經驗加倍模式</b>：冷卻結束後只等 ${numberInput('expBoostReactMinSeconds', 'min="0" step="0.001"')} ～ ${numberInput('expBoostReactMaxSeconds', 'min="0" step="0.001"')} 秒就打</label>
+      <div class="row" data-role="exp-boost-left" style="display:none;color:#fcd34d;font-weight:bold"></div>
       <div class="row">　偶爾分心：每輪 ${numberInput('expBoostPausePercent', 'min="0" max="100" step="0.1"')} % 機率多等 ${numberInput('expBoostPauseMinSeconds', 'min="0" step="0.001"')} ～ ${numberInput('expBoostPauseMaxSeconds', 'min="0" step="0.001"')} 秒（0%＝不分心）</div>
       <div class="hint">活動期間用：勾著的時候打怪不加低調模式的延遲和休息（含睡覺時段）、小號也不放慢，打得最快。勾了 1 小時後輔助取消（重新勾就再算 1 小時）。等待秒數偏向最小值：0.45～1.35 一半落在 0.45～0.68，偶爾才到 1.35；「偶爾分心」照設定的機率再多等一段</div>
       <label class="row"><input data-field="lowProfileEnabled" type="checkbox" style="flex:none;width:auto"> <b>低調模式</b>（放慢節奏）</label>
@@ -10433,7 +10434,7 @@
     const sideWait = settings.expBoostEnabled ? 0 : sideAccountWait(settings, cooldown);
     const delay = huntDelay(settings, cooldown + huntReactGap(settings)) + sideWait;
     state.timerId = planTick(() => tick(settings), delay);
-    statusElement.textContent += `（${(delay / 1000).toFixed(1)} 秒後下一步${sideWait ? '，小號慢一點' : ''}${settings.expBoostEnabled ? '，經驗加倍' : ''}）`;
+    statusElement.textContent += `（${(delay / 1000).toFixed(1)} 秒後下一步${sideWait ? '，小號慢一點' : ''}${settings.expBoostEnabled ? `，經驗加倍剩 ${expBoostLeftText(expBoostRemaining())}` : ''}）`;
     bookHuntSlot(settings, Date.now() + delay);
   }
 
@@ -10474,11 +10475,25 @@
     writeJsonStorage(EXP_BOOST_UNTIL_KEY, Date.now() + EXP_BOOST_MILLISECONDS);
   }
 
+  function expBoostLeftText(remaining) {
+    const seconds = Math.max(0, Math.ceil(remaining / 1000));
+    return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
+  }
+
+  function expBoostRemaining() {
+    return Math.max(0, (Number(readJsonStorage(EXP_BOOST_UNTIL_KEY, 0)) || 0) - Date.now());
+  }
+
   function checkExpBoostExpiry(settings) {
     const left = panel.querySelector('[data-role="exp-boost-left"]');
+    const show = (content) => {
+      if (!left) return;
+      left.textContent = content;
+      left.style.display = content ? '' : 'none';
+    };
     if (!settings.expBoostEnabled) {
       if (readJsonStorage(EXP_BOOST_UNTIL_KEY, 0)) writeJsonStorage(EXP_BOOST_UNTIL_KEY, 0);
-      if (left) left.textContent = '';
+      show('');
       return;
     }
     let until = Number(readJsonStorage(EXP_BOOST_UNTIL_KEY, 0)) || 0;
@@ -10488,12 +10503,12 @@
     }
     const remaining = until - Date.now();
     if (remaining > 0) {
-      if (left) left.textContent = `（剩 ${Math.ceil(remaining / 60000)} 分鐘）`;
+      show(`⏱ 經驗加倍還剩 ${expBoostLeftText(remaining)}，時間到輔助取消`);
       return;
     }
     writeJsonStorage(EXP_BOOST_UNTIL_KEY, 0);
     setPanelField('expBoostEnabled', false);
-    if (left) left.textContent = '';
+    show('');
     setStatus('經驗加倍模式滿 1 小時，已輔助取消，打怪速度回到平常');
     showToast('經驗加倍模式滿 1 小時，已輔助取消');
   }
