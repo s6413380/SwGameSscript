@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         愛吉吉
 // @namespace    local.auto-clicker
-// @version      6.35
+// @version      6.36
 // @description  原地掛機 N 次後全隊休息，可輔助移動到目標關卡（含子區域與地形切換）；可鍛造；體力與血條低時輔助用道具補給；統計戰鬥傷害、治療、控制、擊殺
 // @match        https://myteam.swordgale.online/*
 // @grant        none
@@ -1232,6 +1232,7 @@
       <button data-action="mini-window" title="開小視窗：隊伍狀態＋後退／原地狩獵／前行／回城">◱</button>
       <button data-action="stats-window" title="開統計視窗：耐久預測＋掉落">📊</button>
       <button data-action="enlarge" title="拉大／縮回原狀">⤢</button>
+      <button data-action="tuck" title="收到旁邊，只留一個小把手；點把手再出來（標題列往左右拉出去也可以）">⇥</button>
       <button data-action="minimize" title="縮到最小／展開">–</button>
       <button data-action="close" title="關閉：這個分頁的插件全部停止（重新整理頁面才會恢復）">×</button>
     </div>
@@ -12840,6 +12841,9 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
       openMiniWindow();
     } else if (action === 'stats-window') {
       openStatsWindow();
+    } else if (action === 'tuck') {
+      const rect = panel.getBoundingClientRect();
+      tuckPanel(rect.left + rect.width / 2 > window.innerWidth / 2 ? 'right' : 'left', rect.top);
     } else if (action === 'minimize') {
       setMinimized(panelBody.style.display !== 'none');
     } else if (action === 'enlarge') {
@@ -26479,22 +26483,127 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     refreshAreaList();
   });
 
-  // 拖曳面板，避免擋住要點的按鈕
-  panel.querySelector('[data-role="header"]').addEventListener('mousedown', (downEvent) => {
+  // 收到旁邊：面板藏起來，畫面邊緣留一個小把手，點一下再出來（像 YouTube 手機版的小視窗）。
+  // 暫停提醒、轉移確認會把面板叫回來（panel.style.display = ''），這時把手跟著收掉
+  const TUCKED_STORAGE_KEY = 'aijijiTucked';
+  const panelHandle = document.createElement('div');
+  panelHandle.textContent = '愛吉吉';
+  panelHandle.title = '點一下叫出面板；上下拖可以換位置';
+  Object.assign(panelHandle.style, {
+    position: 'fixed', zIndex: 2147483647, display: 'none', width: '26px', padding: '10px 0',
+    writingMode: 'vertical-rl', textAlign: 'center', font: 'bold 12px/26px sans-serif', letterSpacing: '2px',
+    color: '#fff', background: '#1b1b1f', border: '1px solid #3a3a40', boxShadow: '0 4px 14px rgba(0,0,0,.5)',
+    cursor: 'pointer', touchAction: 'none', userSelect: 'none', opacity: '.9',
+  });
+  document.body.appendChild(panelHandle);
+  const tucked = { side: '', top: 0 };
+
+  function clampTop(top, height) {
+    return Math.max(0, Math.min(window.innerHeight - height, top));
+  }
+
+  function placeHandle() {
+    const left = tucked.side === 'left';
+    Object.assign(panelHandle.style, {
+      left: left ? '0' : 'auto', right: left ? 'auto' : '0',
+      top: clampTop(tucked.top, 80) + 'px',
+      borderRadius: left ? '0 10px 10px 0' : '10px 0 0 10px',
+    });
+  }
+
+  function saveTucked() {
+    try {
+      localStorage.setItem(TUCKED_STORAGE_KEY, tucked.side ? JSON.stringify(tucked) : '');
+    } catch {
+      // 記不住也只是重整後要再收一次
+    }
+  }
+
+  function tuckPanel(side, top) {
+    Object.assign(tucked, { side, top });
+    panel.style.display = 'none';
+    panelHandle.style.display = '';
+    placeHandle();
+    saveTucked();
+  }
+
+  function untuckPanel() {
+    const side = tucked.side;
+    tucked.side = '';
+    panelHandle.style.display = 'none';
+    panel.style.display = '';
+    const width = panel.getBoundingClientRect().width;
+    panel.style.right = 'auto';
+    panel.style.left = (side === 'left' ? 8 : Math.max(0, window.innerWidth - width - 8)) + 'px';
+    panel.style.top = clampTop(tucked.top, 60) + 'px';
+    saveTucked();
+  }
+
+  // 放開時面板要留在畫面裡，標題列至少看得到，不然拖不回來
+  function clampPanelIntoView() {
+    const rect = panel.getBoundingClientRect();
+    panel.style.right = 'auto';
+    panel.style.left = Math.max(0, Math.min(window.innerWidth - rect.width, rect.left)) + 'px';
+    panel.style.top = clampTop(rect.top, 60) + 'px';
+  }
+
+  new MutationObserver(() => {
+    if (tucked.side && panel.style.display !== 'none') untuckPanel();
+    panelHandle.style.background = panel.hasAttribute('data-alerting') ? '#c62828' : '#1b1b1f';
+  }).observe(panel, { attributes: true, attributeFilter: ['style', 'data-alerting'] });
+
+  // 把手：上下拖換位置，沒拖動就是點，叫出面板
+  panelHandle.addEventListener('pointerdown', (downEvent) => {
+    const startY = downEvent.clientY;
+    const startTop = tucked.top;
+    let moved = false;
+    panelHandle.setPointerCapture(downEvent.pointerId);
+    function onMove(moveEvent) {
+      if (Math.abs(moveEvent.clientY - startY) > 6) moved = true;
+      if (!moved) return;
+      tucked.top = clampTop(startTop + moveEvent.clientY - startY, 80);
+      placeHandle();
+    }
+    function onUp(upEvent) {
+      panelHandle.removeEventListener('pointermove', onMove);
+      panelHandle.removeEventListener('pointerup', onUp);
+      panelHandle.removeEventListener('pointercancel', onUp);
+      if (moved) saveTucked();
+      else if (upEvent.type === 'pointerup') untuckPanel();
+    }
+    panelHandle.addEventListener('pointermove', onMove);
+    panelHandle.addEventListener('pointerup', onUp);
+    panelHandle.addEventListener('pointercancel', onUp);
+  });
+
+  // 拖曳面板，避免擋住要點的按鈕；用 pointer 事件，手機用手指拖標題列也行。
+  // 往左右拉出去超過三分之一放開就收到旁邊
+  const panelHeader = panel.querySelector('[data-role="header"]');
+  panelHeader.style.touchAction = 'none';
+  panelHeader.addEventListener('pointerdown', (downEvent) => {
+    if (downEvent.button !== 0 || downEvent.target.closest('button')) return;
     const rect = panel.getBoundingClientRect();
     const offsetX = downEvent.clientX - rect.left;
     const offsetY = downEvent.clientY - rect.top;
+    panelHeader.setPointerCapture(downEvent.pointerId);
     function onMove(moveEvent) {
       panel.style.left = moveEvent.clientX - offsetX + 'px';
       panel.style.top = moveEvent.clientY - offsetY + 'px';
       panel.style.right = 'auto';
     }
     function onUp() {
-      document.removeEventListener('mousemove', onMove);
-      document.removeEventListener('mouseup', onUp);
+      panelHeader.removeEventListener('pointermove', onMove);
+      panelHeader.removeEventListener('pointerup', onUp);
+      panelHeader.removeEventListener('pointercancel', onUp);
+      const dropped = panel.getBoundingClientRect();
+      const out = dropped.width / 3;
+      if (dropped.left < -out) tuckPanel('left', dropped.top);
+      else if (dropped.right > window.innerWidth + out) tuckPanel('right', dropped.top);
+      else clampPanelIntoView();
     }
-    document.addEventListener('mousemove', onMove);
-    document.addEventListener('mouseup', onUp);
+    panelHeader.addEventListener('pointermove', onMove);
+    panelHeader.addEventListener('pointerup', onUp);
+    panelHeader.addEventListener('pointercancel', onUp);
   });
 
   writeSettingsToPanel(loadSettings());
@@ -26565,6 +26674,12 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
   openBigStorage();
   installCrashGuard();
   setMinimized(startMinimized);
+  try {
+    const saved = JSON.parse(localStorage.getItem(TUCKED_STORAGE_KEY) || 'null');
+    if (saved && (saved.side === 'left' || saved.side === 'right')) tuckPanel(saved.side, Number(saved.top) || 0);
+  } catch {
+    // 讀不到就照常顯示面板
+  }
   setStatus(`已載入 v${SCRIPT_VERSION}`);
   let resumeAfterReload = null;
   try {
