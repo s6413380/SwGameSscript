@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         愛吉吉
 // @namespace    local.auto-clicker
-// @version      6.42
+// @version      6.43
 // @description  原地狩獵 N 次後全隊休息，可輔助移動到目標關卡（含子區域與地形切換）；可鍛造；體力與血條低時輔助用道具補給；統計戰鬥傷害、治療、控制、擊殺
 // @match        https://myteam.swordgale.online/*
 // @grant        none
@@ -298,7 +298,7 @@
     { name: '冰原雪域', parent: '黑暗山洞', parentStage: 30 },
   ];
   // 區域表預設內容改過就加一：已經存過設定的人也補上新的預設區域（只補一次，刪掉了不會再冒出來）
-  const AREA_PRESET_VERSION = 5;
+  const AREA_PRESET_VERSION = 6;
   const LOOT_RARE_PAUSE_OFF_KEY = 'aijijiLootRarePauseOff';
   const RELAY_OFF_ONCE_KEY = 'aijijiRelayOffOnce';
   const SEVERE_POISON_RULE_KEY = 'aijijiSeverePoisonRule';
@@ -989,6 +989,9 @@
         .filter((index) => merged[areaKey(index, 'Name')] === '老鼠洞' && merged[areaKey(index, 'Parent')] === '黑暗山洞' && Number(merged[areaKey(index, 'ParentStage')]) === 11)
         .forEach((index) => (merged[areaKey(index, 'ParentStage')] = 12));
     }
+    // 補的列要馬上存：之後的存檔只寫跟載入時不一樣的欄位，這幾列跟載入時一樣就永遠不會寫進去，
+    // 下次重新整理版本號已經記成最新、不會再補，區域表就又少了（v6.41 補的冰原雪域更新後消失）
+    if (saved && presetVersion < AREA_PRESET_VERSION) saveSettings(merged);
     writeJsonStorage(AREA_PRESET_KEY, AREA_PRESET_VERSION);
     // 舊版預設撿到稀有道具就暫停，改成預設只提醒；已經存過的設定也改一次，之後自己再勾就照自己的
     if (saved && !readJsonStorage(LOOT_RARE_PAUSE_OFF_KEY, false)) {
