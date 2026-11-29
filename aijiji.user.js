@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         愛吉吉
 // @namespace    local.auto-clicker
-// @version      6.45
+// @version      6.46
 // @description  原地狩獵 N 次後全隊休息，可輔助移動到目標關卡（含子區域與地形切換）；可鍛造；體力與血條低時輔助用道具補給；統計戰鬥傷害、治療、控制、擊殺
 // @match        https://myteam.swordgale.online/*
 // @grant        none
@@ -1516,7 +1516,7 @@
       <div class="row">從第 ${numberInput('bossLoopBottom', 'min="1"')} 層走到第 ${numberInput('bossLoopTop', 'min="1"')} 層</div>
       <div class="row">到頂層後再原地狩獵 ${numberInput('bossLoopTopHunts', 'min="0"')} 場才往回（0＝走到就回）</div>
       <div class="row">回起點層 <select data-field="bossLoopReturn" style="width:150px;flex:none;padding:2px;color:#fff;background:#2a2a30;border:1px solid #44444c;border-radius:5px"><option value="walk">一層層後退（沿路也打）</option><option value="jump">直接移動回第 1 層再走上來</option></select></div>
-      <div class="hint">「直接移動」只有大區可以用，分支會照一層層後退（分支出去就回不來）；分支的層數接著母地圖算，起點層低於入口那層會用入口那層</div>
+      <div class="hint">分支地圖（例如冰原雪域）退不回母地圖，回起點一律直接移動回最上層大區（例如黑暗山洞）的起點層，再一路走回分支；起點層、頂層都照遊戲顯示的層數填（分支接著母地圖算）</div>
       <div class="row">刷 ${numberInput('bossLoopRounds', 'min="1"')} 圈後去 ${escapeTargetHtml('bossLoopDone')}</div>
       <div class="hint">刷完要去的地方不設定＝留在頂層原地狩獵</div>
       <div data-role="boss-loop-status" class="hint"></div>
@@ -12091,17 +12091,20 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     return configuredAreas(settings).find((area) => area.name === settings.bossLoopArea);
   }
 
-  function bossLoopBottom(settings, area) {
-    // 分支的層數接著母地圖算，退到入口那層以下就出分支了
-    const entry = area && area.parent ? Number(area.parentStage) || 1 : 1;
-    return Math.max(entry, Number(settings.bossLoopBottom) || 1);
+  // 回起點去哪：大區就是同一張圖的起點層；分支往回退不出去（退到入口也回不了母地圖那層），
+  // 跟練等回城一樣交給移動規劃：目標設成最上層大區的起點層，規劃會直接移動過去（不行就先回城），再一路走回分支
+  function bossLoopStart(settings, area) {
+    const areas = configuredAreas(settings);
+    let root = area;
+    for (let depth = 0; root && root.parent && depth < AREA_COUNT; depth++) root = areas.find((other) => other.name === root.parent);
+    return { area: (root || area).name, stage: Math.max(1, Number(settings.bossLoopBottom) || 1) };
   }
 
-  function bossLoopHere(settings) {
+  function bossLoopHere(areaName) {
     const info = state.huntInfo;
     if (!info || info.huntZone === undefined || state.apiMoving) return 0;
     const here = loadPlaces().zones[Number(info.huntZone)] || info.zoneName;
-    return here === settings.bossLoopArea ? Number(info.huntStage) || 0 : 0;
+    return here === areaName ? Number(info.huntStage) || 0 : 0;
   }
 
   function bossLoopLog(message) {
@@ -12123,7 +12126,8 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
       return;
     }
     const area = bossLoopArea(settings);
-    const way = run.phase === 'up' ? `往上走到 ${settings.bossLoopTop} 層` : `回 ${bossLoopBottom(settings, area)} 層`;
+    const back = area ? bossLoopStart(settings, area) : { area: '', stage: 1 };
+    const way = run.phase === 'up' ? `往上走到 ${settings.bossLoopArea} ${settings.bossLoopTop} 層` : `回 ${back.area} ${back.stage} 層`;
     const topHunts = run.phase === 'up' && settings.bossLoopTopHunts ? `（頂層已打 ${run.topDone}/${settings.bossLoopTopHunts}）` : '';
     element.textContent = `刷王：第 ${run.laps + 1}/${settings.bossLoopRounds} 圈，${way}${topHunts}`;
   }
@@ -12139,25 +12143,26 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     if (training && training.phase) return false;
     const area = bossLoopArea(settings);
     const top = Number(settings.bossLoopTop) || 0;
-    const bottom = bossLoopBottom(settings, area);
-    const retarget = (stage) => {
-      setTrainTarget(area.name, stage);
+    const back = area ? bossLoopStart(settings, area) : null;
+    const retarget = (areaName, stage) => {
+      setTrainTarget(areaName, stage);
       state.timerId = planTick(() => tick(), 0);
       return true;
     };
-    if (!area || top <= bottom) {
+    // 分支的層數接著母地圖算，頂層要比入口那層高；大區要比起點層高
+    const lowest = area && area.parent ? Number(area.parentStage) || 0 : back ? back.stage : 0;
+    if (!area || top <= lowest) {
       setPanelField('bossLoopEnabled', false);
       writeBossLoopState(null);
-      bossLoopLog(area ? `頂層（${top}）要比起點層（${bottom}）高，已取消勾選` : `區域表裡沒有「${settings.bossLoopArea || '（未設定）'}」，已取消勾選`);
+      bossLoopLog(area ? `頂層（${top}）要比${area.parent ? '入口' : '起點'}那層（${lowest}）高，已取消勾選` : `區域表裡沒有「${settings.bossLoopArea || '（未設定）'}」，已取消勾選`);
       return false;
     }
     if (!run) {
       writeBossLoopState({ phase: 'up', laps: 0, topDone: 0 });
-      bossLoopLog(`開始：${area.name} ${bottom}～${top} 層來回，共 ${settings.bossLoopRounds} 圈`);
-      return retarget(top);
+      bossLoopLog(`開始：${back.area} ${back.stage} 層走到 ${area.name} ${top} 層來回，共 ${settings.bossLoopRounds} 圈`);
+      return retarget(area.name, top);
     }
-    const here = bossLoopHere(settings);
-    if (run.phase === 'up' && here === top) {
+    if (run.phase === 'up' && bossLoopHere(area.name) === top) {
       if (run.topDone < settings.bossLoopTopHunts) return false;
       run.laps++;
       run.topDone = 0;
@@ -12168,34 +12173,33 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
           bossLoopLog(`刷完 ${run.laps} 圈，留在 ${area.name} ${top} 層原地狩獵`);
           return false;
         }
-        setTrainTarget(settings.bossLoopDoneArea, settings.bossLoopDoneNumber);
-        state.timerId = planTick(() => tick(), 0);
         bossLoopLog(`刷完 ${run.laps} 圈，改去 ${settings.bossLoopDoneArea} ${settings.bossLoopDoneNumber} 狩獵`);
-        return true;
+        return retarget(settings.bossLoopDoneArea, settings.bossLoopDoneNumber);
       }
       run.phase = 'down';
       writeBossLoopState(run);
-      bossLoopLog(`第 ${run.laps} 圈到頂（${top} 層），回 ${bottom} 層`);
-      return retarget(bottom);
+      bossLoopLog(`第 ${run.laps} 圈到頂（${area.name} ${top} 層），回 ${back.area} ${back.stage} 層`);
+      return retarget(back.area, back.stage);
     }
-    if (run.phase === 'down' && here === bottom) {
+    if (run.phase === 'down' && bossLoopHere(back.area) === back.stage) {
       run.phase = 'up';
       writeBossLoopState(run);
-      bossLoopLog(`回到 ${bottom} 層，第 ${run.laps + 1} 圈往上走`);
-      return retarget(top);
+      bossLoopLog(`回到 ${back.area} ${back.stage} 層，第 ${run.laps + 1} 圈往上走`);
+      return retarget(area.name, top);
     }
     return false;
   }
 
-  // 「直接移動回第 1 層」：大區才能用 move/{編號}；伺服器拒絕過直接移動就改回一層層後退
+  // 「直接移動回第 1 層」：大區在同一張圖裡也用 move/{編號} 跳回去，不一層層後退；
+  // 分支本來就會被移動規劃直接移動出去，不用這裡。伺服器拒絕過直接移動就改回一層層後退
   function bossLoopJump(settings) {
     const run = readJsonStorage(BOSS_LOOP_STATE_KEY, null);
     if (!settings.bossLoopEnabled || !run || run.phase !== 'down' || settings.bossLoopReturn !== 'jump' || state.apiDirectMoveFailed) return null;
     const area = bossLoopArea(settings);
     if (!area || area.parent) return null;
-    const here = bossLoopHere(settings);
+    const here = bossLoopHere(area.name);
     const zoneId = zoneIdByName(loadPlaces(), area.name);
-    if (here <= bossLoopBottom(settings, area) || here <= 1 || zoneId === null) return null;
+    if (here <= bossLoopStart(settings, area).stage || here <= 1 || zoneId === null) return null;
     return { from: `刷王：${area.name} ${here}`, label: `直接回${area.name} 1`, path: `/api/move/${zoneId}` };
   }
 
@@ -12203,7 +12207,7 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     const run = readJsonStorage(BOSS_LOOP_STATE_KEY, null);
     if (!run || run.phase !== 'up') return;
     const settings = readSettingsFromPanel();
-    if (bossLoopHere(settings) !== Number(settings.bossLoopTop)) return;
+    if (bossLoopHere(settings.bossLoopArea) !== Number(settings.bossLoopTop)) return;
     run.topDone++;
     writeBossLoopState(run);
   }
