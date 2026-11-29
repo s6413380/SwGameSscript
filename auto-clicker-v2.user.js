@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         愛吉吉
 // @namespace    local.auto-clicker
-// @version      6.44
+// @version      6.45
 // @description  原地狩獵 N 次後全隊休息，可輔助移動到目標關卡（含子區域與地形切換）；可鍛造；體力與血條低時輔助用道具補給；統計戰鬥傷害、治療、控制、擊殺
 // @match        https://myteam.swordgale.online/*
 // @grant        none
@@ -8418,12 +8418,31 @@
   }
 
   function configuredAreas(settings) {
+    let places = null;
     return Array.from({ length: AREA_COUNT }, (_, areaIndex) => {
       const key = (name) => settings[areaKey(areaIndex, name)];
+      const name = String(key('Name') || '').trim();
+      let parent = String(key('Parent') || '').trim();
+      let parentStage = key('ParentStage');
+      // 手動加的分支只填了名稱時，會被當成大區直接前往（例如冰原雪域，實際要從黑暗山洞 1 走到 30 才進得去）；
+      // 「從哪裡進」空白就用內建的、或遊戲／雲端學到的入口補上
+      if (name && !parent) {
+        const preset = DEFAULT_AREAS.find((area) => area.name === name && area.parent);
+        try {
+          places = places || loadPlaces();
+        } catch {
+          // 頁面剛載入、地圖資料那段還沒跑到
+          places = { zones: {}, forks: {} };
+        }
+        const zone = Object.keys(places.zones).find((id) => places.zones[id] === name);
+        const fork = zone !== undefined && places.forks[zone];
+        if (preset) [parent, parentStage] = [preset.parent, preset.parentStage];
+        else if (fork && places.zones[fork.parent]) [parent, parentStage] = [places.zones[fork.parent], fork.stage];
+      }
       return {
-        name: String(key('Name') || '').trim(),
-        parent: String(key('Parent') || '').trim(),
-        parentStage: key('ParentStage'),
+        name,
+        parent,
+        parentStage,
         enter: key('Enter'),
         enterText: key('EnterText'),
         returnSelector: key('Return'),
