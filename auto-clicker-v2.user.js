@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         愛吉吉
 // @namespace    local.auto-clicker
-// @version      6.41
+// @version      6.42
 // @description  原地狩獵 N 次後全隊休息，可輔助移動到目標關卡（含子區域與地形切換）；可鍛造；體力與血條低時輔助用道具補給；統計戰鬥傷害、治療、控制、擊殺
 // @match        https://myteam.swordgale.online/*
 // @grant        none
@@ -184,6 +184,7 @@
     ['move', '移動'],
     ['equip', '換裝'],
     ['train', '練等'],
+    ['bossLoop', '刷王'],
     ['pause', '暫停'],
     ['forge', '輔助鍛造'],
     ['recipe', '配方'],
@@ -212,10 +213,10 @@
     ['players', '查玩家'],
   ];
   // 輔助模式收起來的分頁：都是自動化才用得到的
-  const ASSIST_HIDDEN_TABS = ['main', 'move', 'train', 'forge', 'nameTest', 'alloyTest', 'mining', 'practice', 'pick', 'transfer', 'cardBuy', 'api'];
+  const ASSIST_HIDDEN_TABS = ['main', 'move', 'train', 'bossLoop', 'forge', 'nameTest', 'alloyTest', 'mining', 'practice', 'pick', 'transfer', 'cardBuy', 'api'];
   // 分頁太多，先選大類再選分頁；大類裡記住上次看的分頁
   const TAB_GROUPS = [
-    ['hunt', '打怪', ['main', 'health', 'resource', 'move', 'equip', 'train', 'pause']],
+    ['hunt', '打怪', ['main', 'health', 'resource', 'move', 'equip', 'train', 'bossLoop', 'pause']],
     ['forging', '鍛造', ['forge', 'recipe', 'material', 'forgerCompare', 'nameTest', 'alloyTest', 'mining', 'practice']],
     ['stats', '統計', ['income', 'combat', 'huntStats', 'loot', 'growth', 'draw', 'scratch', 'sales']],
     ['other', '其他', ['pick', 'transfer', 'cardBuy', 'players', 'alert', 'cloud', 'log', 'api', 'backup']],
@@ -527,6 +528,16 @@
     trainTargetArea: '',
     trainTargetNumber: 1,
     trainLevel: 10,
+    // 刷王：同一張地圖起點層到頂層來回走（沿路每層都打），刷滿圈數再去指定的地方狩獵
+    bossLoopEnabled: false,
+    bossLoopArea: '',
+    bossLoopBottom: 1,
+    bossLoopTop: 10,
+    bossLoopTopHunts: 0,
+    bossLoopReturn: 'walk',
+    bossLoopRounds: 10,
+    bossLoopDoneArea: '',
+    bossLoopDoneNumber: 1,
     growthEnabled: true,
     growthSyncEnabled: true,
     // 物品頁一鍵勾選：要勾的品質、類型、名稱（逗號分隔，由掃描出來的清單勾選）、勾或取消、每勾一個的間隔
@@ -1493,6 +1504,20 @@
       <div data-role="train-heroes" class="choices"><div class="hint">按「讀取英雄與裝備」</div></div>
       <div data-role="train-status" class="hint"></div>
       <div class="row"><span class="hint" style="flex:1">卡住時（例如手動換過隊伍）可以清掉進度，不會換回隊伍</span><button data-action="train-reset">清除練等進度</button></div>
+    </div>
+
+    <div data-tab="bossLoop">
+      <label class="row"><input data-field="bossLoopEnabled" type="checkbox" style="flex:none;width:auto"> <b>來回刷王</b>（要開「用 API 打怪」，打怪執行中才會動）</label>
+      <div class="hint">打勾後：從起點層一層層前行到頂層（沿路每層都會打），到頂層後回到起點層，算一圈；刷滿圈數就取消勾選，改去下面設定的地方原地狩獵。途中碰到避難、練等，先照那邊的走</div>
+      <div class="row">地圖 <select data-field="bossLoopArea" data-area-select style="width:150px;flex:none;padding:2px;color:#fff;background:#2a2a30;border:1px solid #44444c;border-radius:5px"></select></div>
+      <div class="row">從第 ${numberInput('bossLoopBottom', 'min="1"')} 層走到第 ${numberInput('bossLoopTop', 'min="1"')} 層</div>
+      <div class="row">到頂層後再原地狩獵 ${numberInput('bossLoopTopHunts', 'min="0"')} 場才往回（0＝走到就回）</div>
+      <div class="row">回起點層 <select data-field="bossLoopReturn" style="width:150px;flex:none;padding:2px;color:#fff;background:#2a2a30;border:1px solid #44444c;border-radius:5px"><option value="walk">一層層後退（沿路也打）</option><option value="jump">直接移動回第 1 層再走上來</option></select></div>
+      <div class="hint">「直接移動」只有大區可以用，分支會照一層層後退（分支出去就回不來）；分支的層數接著母地圖算，起點層低於入口那層會用入口那層</div>
+      <div class="row">刷 ${numberInput('bossLoopRounds', 'min="1"')} 圈後去 ${escapeTargetHtml('bossLoopDone')}</div>
+      <div class="hint">刷完要去的地方不設定＝留在頂層原地狩獵</div>
+      <div data-role="boss-loop-status" class="hint"></div>
+      <div class="row"><span class="hint" style="flex:1">要從第 1 圈重新算可以清掉進度</span><button data-action="boss-loop-reset">清除刷王進度</button></div>
     </div>
 
     <div data-tab="pause">
@@ -10856,6 +10881,7 @@
       if (!type) {
         state.clickCountA++;
         noteCheckinHunt();
+        noteBossLoopTopHunt();
       }
       setStatus(
         type
@@ -11806,12 +11832,13 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     }
 
     if (apiHunt && trainStep(settings)) return;
+    if (apiHunt && bossLoopStep(settings)) return;
 
     if (state.clickCountA < settings.repeatCount && !state.needRest) {
       // 還沒到目標關卡就先移動，不算進原地掛機的次數，到了才開始照常掛機
       if (apiHunt) {
         if (pauseIfApiTeamInDanger(settings)) return;
-        const move = planApiMove(settings);
+        const move = bossLoopJump(settings) || planApiMove(settings);
         if (move && move.problem) {
           setStatus(`移動：${move.problem}`);
           state.timerId = planTick(() => tick(settings), randomGap(10000, 20000));
@@ -12014,6 +12041,131 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
   function writeTrainState(run) {
     writeJsonStorage(TRAIN_STATE_KEY, run);
     renderTrainStatus();
+  }
+
+  // 刷王：只改移動目標，實際怎麼走、沿路補給休息都照原本的打怪流程。
+  // 換方向只看「真的走到了」（位置），不看目標：避難把目標改掉時就停在避難的地方，不會被這裡改回去
+  const BOSS_LOOP_STATE_KEY = 'aijijiBossLoop';
+
+  function bossLoopArea(settings) {
+    return configuredAreas(settings).find((area) => area.name === settings.bossLoopArea);
+  }
+
+  function bossLoopBottom(settings, area) {
+    // 分支的層數接著母地圖算，退到入口那層以下就出分支了
+    const entry = area && area.parent ? Number(area.parentStage) || 1 : 1;
+    return Math.max(entry, Number(settings.bossLoopBottom) || 1);
+  }
+
+  function bossLoopHere(settings) {
+    const info = state.huntInfo;
+    if (!info || info.huntZone === undefined || state.apiMoving) return 0;
+    const here = loadPlaces().zones[Number(info.huntZone)] || info.zoneName;
+    return here === settings.bossLoopArea ? Number(info.huntStage) || 0 : 0;
+  }
+
+  function bossLoopLog(message) {
+    setStatus(`［刷王］${message}`);
+    logItemUse(`［刷王］${message}`);
+  }
+
+  function writeBossLoopState(run) {
+    writeJsonStorage(BOSS_LOOP_STATE_KEY, run);
+    renderBossLoopStatus();
+  }
+
+  function renderBossLoopStatus(settings = readSettingsFromPanel()) {
+    const element = panel.querySelector('[data-role="boss-loop-status"]');
+    if (!element) return;
+    const run = readJsonStorage(BOSS_LOOP_STATE_KEY, null);
+    if (!run) {
+      element.textContent = settings.bossLoopEnabled ? '刷王：等打怪開始後執行' : '';
+      return;
+    }
+    const area = bossLoopArea(settings);
+    const way = run.phase === 'up' ? `往上走到 ${settings.bossLoopTop} 層` : `回 ${bossLoopBottom(settings, area)} 層`;
+    const topHunts = run.phase === 'up' && settings.bossLoopTopHunts ? `（頂層已打 ${run.topDone}/${settings.bossLoopTopHunts}）` : '';
+    element.textContent = `刷王：第 ${run.laps + 1}/${settings.bossLoopRounds} 圈，${way}${topHunts}`;
+  }
+
+  // 回傳 true＝改了目標，已排好下一次 tick（這一輪讀到的 settings 是改之前的）
+  function bossLoopStep(settings) {
+    const run = readJsonStorage(BOSS_LOOP_STATE_KEY, null);
+    if (!settings.bossLoopEnabled) {
+      if (run) writeBossLoopState(null);
+      return false;
+    }
+    const training = readJsonStorage(TRAIN_STATE_KEY, null);
+    if (training && training.phase) return false;
+    const area = bossLoopArea(settings);
+    const top = Number(settings.bossLoopTop) || 0;
+    const bottom = bossLoopBottom(settings, area);
+    const retarget = (stage) => {
+      setTrainTarget(area.name, stage);
+      state.timerId = planTick(() => tick(), 0);
+      return true;
+    };
+    if (!area || top <= bottom) {
+      setPanelField('bossLoopEnabled', false);
+      writeBossLoopState(null);
+      bossLoopLog(area ? `頂層（${top}）要比起點層（${bottom}）高，已取消勾選` : `區域表裡沒有「${settings.bossLoopArea || '（未設定）'}」，已取消勾選`);
+      return false;
+    }
+    if (!run) {
+      writeBossLoopState({ phase: 'up', laps: 0, topDone: 0 });
+      bossLoopLog(`開始：${area.name} ${bottom}～${top} 層來回，共 ${settings.bossLoopRounds} 圈`);
+      return retarget(top);
+    }
+    const here = bossLoopHere(settings);
+    if (run.phase === 'up' && here === top) {
+      if (run.topDone < settings.bossLoopTopHunts) return false;
+      run.laps++;
+      run.topDone = 0;
+      if (run.laps >= settings.bossLoopRounds) {
+        writeBossLoopState(null);
+        setPanelField('bossLoopEnabled', false);
+        if (!settings.bossLoopDoneArea) {
+          bossLoopLog(`刷完 ${run.laps} 圈，留在 ${area.name} ${top} 層原地狩獵`);
+          return false;
+        }
+        setTrainTarget(settings.bossLoopDoneArea, settings.bossLoopDoneNumber);
+        state.timerId = planTick(() => tick(), 0);
+        bossLoopLog(`刷完 ${run.laps} 圈，改去 ${settings.bossLoopDoneArea} ${settings.bossLoopDoneNumber} 狩獵`);
+        return true;
+      }
+      run.phase = 'down';
+      writeBossLoopState(run);
+      bossLoopLog(`第 ${run.laps} 圈到頂（${top} 層），回 ${bottom} 層`);
+      return retarget(bottom);
+    }
+    if (run.phase === 'down' && here === bottom) {
+      run.phase = 'up';
+      writeBossLoopState(run);
+      bossLoopLog(`回到 ${bottom} 層，第 ${run.laps + 1} 圈往上走`);
+      return retarget(top);
+    }
+    return false;
+  }
+
+  // 「直接移動回第 1 層」：大區才能用 move/{編號}；伺服器拒絕過直接移動就改回一層層後退
+  function bossLoopJump(settings) {
+    const run = readJsonStorage(BOSS_LOOP_STATE_KEY, null);
+    if (!settings.bossLoopEnabled || !run || run.phase !== 'down' || settings.bossLoopReturn !== 'jump' || state.apiDirectMoveFailed) return null;
+    const area = bossLoopArea(settings);
+    if (!area || area.parent) return null;
+    const here = bossLoopHere(settings);
+    const zoneId = zoneIdByName(loadPlaces(), area.name);
+    if (here <= bossLoopBottom(settings, area) || here <= 1 || zoneId === null) return null;
+    return { from: `刷王：${area.name} ${here}`, label: `直接回${area.name} 1`, path: `/api/move/${zoneId}` };
+  }
+
+  function noteBossLoopTopHunt() {
+    const run = readJsonStorage(BOSS_LOOP_STATE_KEY, null);
+    if (!run || run.phase !== 'up') return;
+    const settings = readSettingsFromPanel();
+    if (bossLoopHere(settings) !== Number(settings.bossLoopTop)) return;
+    run.topDone++;
+    writeBossLoopState(run);
   }
 
   // 只改移動目標，不跳提醒（moveTargetTo 是避難用的，會提醒）
@@ -12534,6 +12686,10 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
       }
     } else if (action === 'load-train-heroes') {
       loadTrainChoices();
+    } else if (action === 'boss-loop-reset') {
+      writeJsonStorage(BOSS_LOOP_STATE_KEY, null);
+      renderBossLoopStatus();
+      setStatus('刷王進度已清除（關卡沒有動）');
     } else if (action === 'train-reset') {
       writeJsonStorage(TRAIN_STATE_KEY, null);
       renderTrainStatus();
@@ -26484,6 +26640,11 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     if (event.target.dataset.trainChoice) updateTrainFromChoices();
     if (event.target.dataset.cardRule) updateCardRulesFromRows();
     if (event.target.dataset.field === 'trainEnabled') renderTrainStatus();
+    if (event.target.dataset.field === 'bossLoopEnabled') {
+      // 取消勾選＝不刷了，下次勾從第 1 圈重算；目標留在現在的地方
+      if (!event.target.checked) writeJsonStorage(BOSS_LOOP_STATE_KEY, null);
+      renderBossLoopStatus();
+    }
     if (event.target.dataset.field === 'showAccountName') {
       renderAppName();
       applyTitlePrefix();
@@ -26679,6 +26840,7 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
   renderCardBuyStatus();
   renderCardAlertHistory();
   renderTrainStatus();
+  renderBossLoopStatus();
   // data-role 的欄位不會進設定的 change 處理，篩選道具要自己接
   panel.querySelector('[data-role="draw-item"]').addEventListener('change', renderDrawStats);
   panel.querySelector('[data-role="loot-period"]').addEventListener('change', renderLootLedger);
