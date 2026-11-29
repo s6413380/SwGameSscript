@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         愛吉吉
 // @namespace    local.auto-clicker
-// @version      6.40
+// @version      6.41
 // @description  原地狩獵 N 次後全隊休息，可輔助移動到目標關卡（含子區域與地形切換）；可鍛造；體力與血條低時輔助用道具補給；統計戰鬥傷害、治療、控制、擊殺
 // @match        https://myteam.swordgale.online/*
 // @grant        none
@@ -292,9 +292,12 @@
     { name: '草原秘徑', parent: '大草原', parentStage: 16 },
     { name: '老鼠洞', parent: '黑暗山洞', parentStage: 12 },
     { name: '迷霧森林', parent: '草原秘徑', parentStage: 27 },
+    { name: '岩洞', parent: '黑暗山洞', parentStage: 14 },
+    { name: '沼澤地', parent: '猛牛原', parentStage: 27 },
+    { name: '冰原雪域', parent: '黑暗山洞', parentStage: 30 },
   ];
   // 區域表預設內容改過就加一：已經存過設定的人也補上新的預設區域（只補一次，刪掉了不會再冒出來）
-  const AREA_PRESET_VERSION = 4;
+  const AREA_PRESET_VERSION = 5;
   const LOOT_RARE_PAUSE_OFF_KEY = 'aijijiLootRarePauseOff';
   const RELAY_OFF_ONCE_KEY = 'aijijiRelayOffOnce';
   const SEVERE_POISON_RULE_KEY = 'aijijiSeverePoisonRule';
@@ -10251,7 +10254,8 @@
   // 分支入口那一層的 huntInfo 會帶 paths（這層可以進的分支）。記下編號對應的名稱、哪個分支從哪張地圖第幾層進，
   // 區域表沒有的分支自動補上；也同步到雲端，一台電腦走過，別台不用再走
   const PLACES_KEY = 'aijijiPlaces';
-  const KNOWN_ZONES = { 0: '初始之鎮', 1: '大草原', 10002: '草原秘徑', 20002: '老鼠洞' };
+  // 沒開雲端同步的人只能自己走到入口才學得到編號，已知的先內建（編號取自雲端地點表）
+  const KNOWN_ZONES = { 0: '初始之鎮', 1: '大草原', 2: '黑暗山洞', 10001: '猛牛原', 10002: '草原秘徑', 10003: '迷霧森林', 10004: '沼澤地', 20001: '岩洞', 20002: '老鼠洞', 20003: '冰原雪域' };
   const PLACE_API_PATTERN = /\/api\//;
   const HUNT_INFO_PATTERN = /\/api\/huntInfo(?:\?|$)/;
 
