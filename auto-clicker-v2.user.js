@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         愛吉吉
 // @namespace    local.auto-clicker
-// @version      6.46
-// @description  原地狩獵 N 次後全隊休息，可輔助移動到目標關卡（含子區域與地形切換）；可鍛造；體力與血條低時輔助用道具補給；統計戰鬥傷害、治療、控制、擊殺
+// @version      6.47
+// @description  原地狩獵，可輔助移動到目標關卡（含子區域與地形切換）；可鍛造；體力與血條低時輔助用道具補給；統計戰鬥傷害、治療、控制、擊殺
 // @match        https://myteam.swordgale.online/*
 // @grant        none
 // @updateURL    https://raw.githubusercontent.com/s6413380/SwGameSscript/main/aijiji.user.js
@@ -357,7 +357,6 @@
     stageFinishMoveText: '',
     intervalMinSeconds: 8,
     intervalMaxSeconds: 20,
-    repeatCount: 5,
     loop: false,
     loopDelaySeconds: 30,
     healthPausePercent: 20,
@@ -771,7 +770,7 @@
   // 第一次用 V2 時沿用 V1 的設定，不用全部重抓
   function migrateFromV1(v1) {
     const migrated = {};
-    ['selectorC', 'selectorA', 'selectorB', 'intervalSeconds', 'repeatCount', 'loop', 'loopDelaySeconds', 'itemStepSeconds',
+    ['selectorC', 'selectorA', 'selectorB', 'intervalSeconds', 'loop', 'loopDelaySeconds', 'itemStepSeconds',
       'expPauseEnabled', 'expSelectors', 'expPausePercent', 'stageEnabled', 'stageSelector', 'stageTarget', 'selectorD']
       .forEach((key) => {
         if (key in v1) migrated[key] = v1[key];
@@ -1328,7 +1327,6 @@
       <label class="row"><input data-field="autoNavigateEnabled" type="checkbox" style="flex:none;width:auto"> 執行中不在狩獵頁／鍛造頁就輔助切過去（API 打怪、API 鍛造不需要）</label>
       <label>A 原地狩獵（重複點）</label>
       <div class="row"><input data-field="selectorA" placeholder="CSS selector"><button data-pick="selectorA">選取</button></div>
-      <label>原地狩獵點 ${numberInput('repeatCount', 'min="1"')} 次後全隊休息</label>
       <label>間隔 ${numberInput('intervalMinSeconds', 'min="0.5" step="0.1"')} ～ ${numberInput('intervalMaxSeconds', 'min="0.5" step="0.1"')} 秒隨機（偏向較短）</label>
       <label>B 全隊休息</label>
       <div class="row"><input data-field="selectorB" placeholder="CSS selector"><button data-pick="selectorB">選取</button></div>
@@ -3381,7 +3379,6 @@
     'healthTargetPercent',
     'resourceThresholdPercent',
     'resourceTargetPercent',
-    'repeatCount',
     'loopDelaySeconds',
     'intervalMinSeconds',
     'intervalMaxSeconds',
@@ -10926,7 +10923,7 @@
       setStatus(
         type
           ? `API ${type === 'forward' ? '前進' : '後退'}一層（${note || `目標第 ${settings.stageTargetNumber} 層`}）`
-          : `第 ${state.cycleCount + 1} 輪：API 原地狩獵 ${state.clickCountA}/${settings.repeatCount}`
+          : `第 ${state.cycleCount + 1} 輪：API 原地狩獵第 ${state.clickCountA} 次`
       );
       scheduleApiHunt(settings, data && data.huntInfo);
     } catch (error) {
@@ -11874,7 +11871,7 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     if (apiHunt && trainStep(settings)) return;
     if (apiHunt && bossLoopStep(settings)) return;
 
-    if (state.clickCountA < settings.repeatCount && !state.needRest) {
+    if (!state.needRest) {
       // 還沒到目標關卡就先移動，不算進原地掛機的次數，到了才開始照常掛機
       if (apiHunt) {
         if (pauseIfApiTeamInDanger(settings)) return;
@@ -11908,7 +11905,7 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
         clearItemSkips();
         state.clickCountA++;
         noteCheckinHunt();
-        setStatus(`第 ${state.cycleCount + 1} 輪：原地狩獵 ${state.clickCountA}/${settings.repeatCount}`);
+        setStatus(`第 ${state.cycleCount + 1} 輪：原地狩獵第 ${state.clickCountA} 次`);
       } else {
         // 找不到時不計次，下一輪再試，避免頁面還在載入時就把次數用掉
         setStatus(`找不到「原地狩獵」按鈕，稍後重試`);
