@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         愛吉吉
 // @namespace    local.auto-clicker
-// @version      6.47
+// @version      6.48
 // @description  原地狩獵，可輔助移動到目標關卡（含子區域與地形切換）；可鍛造；體力與血條低時輔助用道具補給；統計戰鬥傷害、治療、控制、擊殺
 // @match        https://myteam.swordgale.online/*
 // @grant        none
@@ -537,6 +537,7 @@
     bossLoopRounds: 10,
     bossLoopDoneArea: '',
     bossLoopDoneNumber: 1,
+    bossLoopSerious: false,
     growthEnabled: true,
     growthSyncEnabled: true,
     // 物品頁一鍵勾選：要勾的品質、類型、名稱（逗號分隔，由掃描出來的清單勾選）、勾或取消、每勾一個的間隔
@@ -1519,6 +1520,8 @@
       <div class="hint">刷完要去的地方不設定＝留在頂層原地狩獵</div>
       <div data-role="boss-loop-status" class="hint"></div>
       <div class="row"><span class="hint" style="flex:1">要從第 1 圈重新算可以清掉進度</span><button data-action="boss-loop-reset">清除刷王進度</button></div>
+      <label class="row"><input data-field="bossLoopSerious" type="checkbox" style="flex:none;width:auto"> <b>認真模式</b>：刷王期間照經驗加倍模式的速度打</label>
+      <div class="hint">冷卻結束後等多久、偶爾分心，用「主流程 → 經驗加倍模式」那組秒數；打怪不加低調模式的延遲和休息（含睡覺時段）、小號也不放慢。刷完圈數（或取消來回刷王）就回到平常速度，不會 1 小時自動取消。只影響這個帳號</div>
     </div>
 
     <div data-tab="pause">
@@ -5366,7 +5369,7 @@
   function queueAction(run) {
     const next = actionQueue.then(async () => {
       const panelSettings = readSettingsFromPanel();
-      const gap = (panelSettings.lowProfileEnabled && !panelSettings.expBoostEnabled ? randomGap(1500, 4000) : randomGap(800, 1600)) - (Date.now() - lastActionAt);
+      const gap = (panelSettings.lowProfileEnabled && !fastHunting(panelSettings) ? randomGap(1500, 4000) : randomGap(800, 1600)) - (Date.now() - lastActionAt);
       if (gap > 0) await wait(gap);
       try {
         return await run();
@@ -8874,7 +8877,7 @@
   // 要補給、換裝時人不會下一步就發現，晚幾秒才反應；回傳還要等多久（毫秒），0＝可以動了。
   // 躲紅名不走這裡，太晚躲會被打
   function lowProfileReactionLeft(settings, key) {
-    if (!settings.lowProfileEnabled || settings.expBoostEnabled) return 0;
+    if (!settings.lowProfileEnabled || fastHunting(settings)) return 0;
     const now = Date.now();
     // 上次反應完很久了才又需要，是新的一次，要重新反應
     if (!lowProfile.reaction || lowProfile.reaction.key !== key || now - lowProfile.reaction.due > 30000) {
@@ -10521,10 +10524,10 @@
     if (reloadForUpdateIfIdle()) return;
     const availableAt = huntInfo && huntInfo.huntAvailableAt ? serverTimeToLocal(huntInfo.huntAvailableAt) : 0;
     const cooldown = Math.max(0, (availableAt || 0) - Date.now());
-    const sideWait = settings.expBoostEnabled ? 0 : sideAccountWait(settings, cooldown);
+    const sideWait = fastHunting(settings) ? 0 : sideAccountWait(settings, cooldown);
     const delay = huntDelay(settings, cooldown + huntReactGap(settings)) + sideWait;
     state.timerId = planTick(() => tick(settings), delay);
-    statusElement.textContent += `（${(delay / 1000).toFixed(1)} 秒後下一步${sideWait ? '，小號慢一點' : ''}${settings.expBoostEnabled ? `，經驗加倍剩 ${expBoostLeftText(expBoostRemaining())}` : ''}）`;
+    statusElement.textContent += `（${(delay / 1000).toFixed(1)} 秒後下一步${sideWait ? '，小號慢一點' : ''}${settings.expBoostEnabled ? `，經驗加倍剩 ${expBoostLeftText(expBoostRemaining())}` : fastHunting(settings) ? '，刷王認真模式' : ''}）`;
     bookHuntSlot(settings, Date.now() + delay);
   }
 
@@ -10606,9 +10609,14 @@
     showToast('經驗加倍模式滿 1 小時，已輔助取消');
   }
 
+  // 刷王的認真模式跟經驗加倍一樣打最快；刷完會取消勾選來回刷王，自然回到平常速度
+  function fastHunting(settings) {
+    return Boolean(settings.expBoostEnabled || (settings.bossLoopEnabled && settings.bossLoopSerious));
+  }
+
   // 打怪的等待：經驗加倍時不加低調模式的延遲和休息
   function huntDelay(settings, delay) {
-    return settings.expBoostEnabled ? delay : lowProfileDelay(settings, delay);
+    return fastHunting(settings) ? delay : lowProfileDelay(settings, delay);
   }
 
   function expBoostDistraction(settings) {
@@ -10620,7 +10628,7 @@
   }
 
   function huntReactGap(settings) {
-    const boost = settings.expBoostEnabled;
+    const boost = fastHunting(settings);
     const minimum = Math.max(0, Number(settings[boost ? 'expBoostReactMinSeconds' : 'huntReactMinSeconds']) || 0);
     const maximum = Math.max(minimum, Number(settings[boost ? 'expBoostReactMaxSeconds' : 'huntReactMaxSeconds']) || 0);
     // 經驗加倍偏向最小值：一半落在最前面 1/4（0.45～1.35 的中位數約 0.68 秒），偶爾才慢到最大值；
@@ -11540,7 +11548,7 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
   // 休息要到角色的完成時間才能結束；還沒到就等到那時候
   async function finishRestByApi(settings) {
     if (Date.now() < state.apiRestUntil) {
-      const delay = huntDelay(settings, state.apiRestUntil - Date.now() + (settings.expBoostEnabled ? randomGap(300, 1000) : randomGap(1000, 3000)));
+      const delay = huntDelay(settings, state.apiRestUntil - Date.now() + (fastHunting(settings) ? randomGap(300, 1000) : randomGap(1000, 3000)));
       setStatus(`全隊休息中，${Math.ceil(delay / 1000)} 秒後完成休息`);
       state.timerId = planTick(() => tick(settings), delay);
       return;
