@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         愛吉吉
 // @namespace    local.auto-clicker
-// @version      6.49
+// @version      6.50
 // @description  原地狩獵，可輔助移動到目標關卡（含子區域與地形切換）；可鍛造；體力與血條低時輔助用道具補給；統計戰鬥傷害、治療、控制、擊殺
 // @match        https://myteam.swordgale.online/*
 // @grant        none
@@ -532,7 +532,7 @@
     bossLoopArea: '',
     bossLoopBottom: 1,
     bossLoopTop: 10,
-    bossLoopTopHunts: 0,
+    bossLoopTopHunts: 1,
     bossLoopReturn: 'walk',
     bossLoopRounds: 10,
     bossLoopDoneArea: '',
