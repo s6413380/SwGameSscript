@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         愛吉吉
 // @namespace    local.auto-clicker
-// @version      6.48
+// @version      6.49
 // @description  原地狩獵，可輔助移動到目標關卡（含子區域與地形切換）；可鍛造；體力與血條低時輔助用道具補給；統計戰鬥傷害、治療、控制、擊殺
 // @match        https://myteam.swordgale.online/*
 // @grant        none
@@ -12149,7 +12149,9 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     const area = bossLoopArea(settings);
     const top = Number(settings.bossLoopTop) || 0;
     const back = area ? bossLoopStart(settings, area) : null;
-    const retarget = (areaName, stage) => {
+    // 刷王自己設的目標記在進度裡，才分得出之後是不是被避難、稀有道具換點或手動改走
+    const retarget = (areaName, stage, nextRun) => {
+      if (nextRun) writeBossLoopState({ ...nextRun, target: { area: areaName, stage }, away: false });
       setTrainTarget(areaName, stage);
       state.timerId = planTick(() => tick(), 0);
       return true;
@@ -12163,9 +12165,26 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
       return false;
     }
     if (!run) {
-      writeBossLoopState({ phase: 'up', laps: 0, topDone: 0 });
       bossLoopLog(`開始：${back.area} ${back.stage} 層走到 ${area.name} ${top} 層來回，共 ${settings.bossLoopRounds} 圈`);
-      return retarget(area.name, top);
+      // 已經站在頂層就直接算一圈的話，第 1 圈根本沒走上去打到王
+      if (bossLoopHere(area.name) === top) {
+        bossLoopLog(`已經在頂層，先回 ${back.area} ${back.stage} 層再走第 1 圈`);
+        return retarget(back.area, back.stage, { phase: 'down', laps: 0, topDone: 0 });
+      }
+      return retarget(area.name, top, { phase: 'up', laps: 0, topDone: 0 });
+    }
+    if (run.target) {
+      const away = !settings.stageEnabled || settings.stageTargetArea !== run.target.area || Number(settings.stageTargetNumber) !== Number(run.target.stage);
+      if (away !== Boolean(run.away)) {
+        run.away = away;
+        writeBossLoopState(run);
+        bossLoopLog(
+          away
+            ? `移動目標被改成「${settings.stageEnabled ? targetLabel(settings) : '不移動'}」（避難、稀有道具換點或手動），等目標改回 ${run.target.area} ${run.target.stage} 層才繼續刷王`
+            : `目標改回 ${run.target.area} ${run.target.stage} 層，繼續刷王`
+        );
+      }
+      if (away) return false;
     }
     if (run.phase === 'up' && bossLoopHere(area.name) === top) {
       if (run.topDone < settings.bossLoopTopHunts) return false;
@@ -12182,15 +12201,13 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
         return retarget(settings.bossLoopDoneArea, settings.bossLoopDoneNumber);
       }
       run.phase = 'down';
-      writeBossLoopState(run);
       bossLoopLog(`第 ${run.laps} 圈到頂（${area.name} ${top} 層），回 ${back.area} ${back.stage} 層`);
-      return retarget(back.area, back.stage);
+      return retarget(back.area, back.stage, run);
     }
     if (run.phase === 'down' && bossLoopHere(back.area) === back.stage) {
       run.phase = 'up';
-      writeBossLoopState(run);
       bossLoopLog(`回到 ${back.area} ${back.stage} 層，第 ${run.laps + 1} 圈往上走`);
-      return retarget(area.name, top);
+      return retarget(area.name, top, run);
     }
     return false;
   }
