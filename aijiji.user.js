@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         愛吉吉
 // @namespace    local.auto-clicker
-// @version      6.50
+// @version      6.51
 // @description  原地狩獵，可輔助移動到目標關卡（含子區域與地形切換）；可鍛造；體力與血條低時輔助用道具補給；統計戰鬥傷害、治療、控制、擊殺
 // @match        https://myteam.swordgale.online/*
 // @grant        none
@@ -10909,8 +10909,31 @@
     return true;
   }
 
+  // 前行／後退送出去卻還在原地：記下來，看是遊戲說這層不能走（canForward／canBack），還是走了沒成功
+  const moveTries = { sent: 0, stayed: 0 };
+
+  function noteMoveResult(type, before, data) {
+    const after = data && data.huntInfo;
+    if (!type || !before || !after) return;
+    moveTries.sent++;
+    if (Number(after.huntZone) !== Number(before.huntZone) || Number(after.huntStage) !== Number(before.huntStage)) return;
+    moveTries.stayed++;
+    const word = type === 'forward' ? '前行' : '後退';
+    const allowed = type === 'forward' ? before.canForward : before.canBack;
+    const why = allowed === false ? `送出前遊戲就顯示這層不能${word}` : `送出前遊戲顯示可以${word}`;
+    const busy = (before.heroes || []).filter((hero) => hero.actionState !== 0).map((hero) => hero.name);
+    const report = data.report && Array.isArray(data.report.messages) ? data.report.messages : [];
+    const lines = report.map((message) => String(message.m || '').trim()).filter(Boolean);
+    const hint = lines.filter((line) => /前|退|留|無法|不能|失敗|迷|走/.test(line)).slice(0, 2);
+    const place = `${loadPlaces().zones[after.huntZone] || after.zoneName || ''} ${after.huntStage}`;
+    logItemUse(
+      `［移動］${word}沒成功，還在 ${place}（${why}${busy.length ? `，${busy.join('、')} 不是閒置` : ''}；開網頁後累計 ${moveTries.stayed}/${moveTries.sent} 次沒走成）${hint.length ? ` 戰報：${hint.join(' ／ ').slice(0, 120)}` : lines.length ? ` 戰報第一行：${lines[0].slice(0, 60)}` : ''}`
+    );
+  }
+
   async function huntByApi(settings, type, note = '') {
     const runId = state.runId;
+    const before = type && state.huntInfo ? { ...state.huntInfo } : null;
     apiHuntInFlight = true;
     try {
       const data = await requestGameApi(`/api/hunt${type ? `?type=${type}` : ''}`, { method: 'POST' }).finally(() => {
@@ -10923,6 +10946,7 @@
       benchFullHeroIds.clear();
       syncGameHuntView(data);
       clearItemSkips();
+      noteMoveResult(type, before, data);
       if (!type) {
         state.clickCountA++;
         noteCheckinHunt();
