@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         愛吉吉
 // @namespace    local.auto-clicker
-// @version      6.56
+// @version      6.57
 // @description  原地狩獵，可輔助移動到目標關卡（含子區域與地形切換）；可鍛造；體力與血條低時輔助用道具補給；統計戰鬥傷害、治療、控制、擊殺
 // @match        https://myteam.swordgale.online/*
 // @grant        none
@@ -15248,25 +15248,46 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     return gradeList(settings.quickRecycleTiers).length > 0 && gradeList(settings.quickRecyclePotentials).length > 0;
   }
 
-  function shouldRecycleCard(settings, hero) {
+  // 哪幾個條件沒過；空的＝符合。稀有度、潛能兩邊都要勾到，卡名沒填＝全部卡
+  function recycleMismatch(settings, hero) {
+    const tiers = gradeList(settings.quickRecycleTiers);
+    const potentials = gradeList(settings.quickRecyclePotentials);
     const names = nameList(settings.quickRecycleNames);
-    return (
-      gradeList(settings.quickRecycleTiers).includes(String(hero.tier || '').toUpperCase()) &&
-      gradeList(settings.quickRecyclePotentials).includes(String(hero.potential || '').toUpperCase()) &&
-      (!names.length || names.includes(hero.name) || names.includes(hero.type))
-    );
+    const tier = String(hero.tier || '').toUpperCase();
+    const potential = String(hero.potential || '').toUpperCase();
+    const problems = [];
+    if (!tiers.includes(tier)) problems.push(`稀有度 ${tier || '?'} 沒勾（現在勾的：${tiers.join('、') || '沒有'}）`);
+    if (!potentials.includes(potential)) problems.push(`潛能 ${potential || '?'} 沒勾（現在勾的：${potentials.join('、') || '沒有'}）`);
+    if (names.length && !names.includes(hero.name) && !names.includes(hero.type)) problems.push(`卡名「${hero.name || '?'}」不在「只限卡名」裡`);
+    return problems;
   }
 
+  function shouldRecycleCard(settings, hero) {
+    return recycleMismatch(settings, hero).length === 0;
+  }
+
+  // 每排後面一個「X 以下」：勾 X 和比它差的全部，不用一格一格勾
   function renderGradeChecks() {
     panel.querySelectorAll('[data-grade-box]').forEach((box) => {
       const field = box.dataset.gradeBox;
       const checked = gradeList(panel.querySelector(`[data-field="${field}"]`).value);
-      box.innerHTML = CARD_GRADE_ORDER.map(
-        (grade) => `<label style="display:inline-flex;align-items:center;gap:2px;margin-right:6px"><input type="checkbox" data-grade-group="${field}" data-grade="${grade}" style="width:auto"${checked.includes(grade) ? ' checked' : ''}>${grade}</label>`
-      ).join('');
+      box.innerHTML =
+        CARD_GRADE_ORDER.map(
+          (grade) => `<label style="display:inline-flex;align-items:center;gap:2px;margin-right:6px"><input type="checkbox" data-grade-group="${field}" data-grade="${grade}" style="width:auto"${checked.includes(grade) ? ' checked' : ''}>${grade}</label>`
+        ).join('') +
+        `<select data-grade-below="${field}" style="padding:1px;color:#fff;background:#2a2a30;border:1px solid #44444c;border-radius:5px"><option value="">一次勾…</option>${CARD_GRADE_ORDER.map((grade) => `<option value="${grade}">${grade} 以下</option>`).join('')}<option value="none">全部取消</option></select>`;
     });
   }
 
+  function applyGradeBelow(select) {
+    const field = select.dataset.gradeBelow;
+    const start = CARD_GRADE_ORDER.indexOf(select.value);
+    panel.querySelectorAll(`[data-grade-group="${field}"]`).forEach((box) => {
+      box.checked = start >= 0 && CARD_GRADE_ORDER.indexOf(box.dataset.grade) >= start;
+    });
+    select.value = '';
+    updateGradeFromChecks(field);
+  }
   function updateGradeFromChecks(field) {
     const checked = [...panel.querySelectorAll(`[data-grade-group="${field}"]`)].filter((box) => box.checked).map((box) => box.dataset.grade);
     panel.querySelector(`[data-field="${field}"]`).value = checked.join(',');
@@ -15322,14 +15343,31 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     });
   }
 
-  // 視窗顯示的名稱、稀有度、潛能都對得上剛抽到的才用：連抽到同一種卡時，名稱一樣但潛能不同，只比名稱會拿上一張的資料。
-  // 對不上（例如抽完重新整理過、回應還沒處理完）就不給快速分解
+  // 視窗上直接讀稀有度、潛能（「稀有度：F」「潛能評價：F」），不靠攔截抽卡回應也判斷得了。
+  // 攔到的資料跟視窗對得上（名稱、稀有度、潛能都一樣）就用攔到的，名稱和卡種比較準；
+  // 連抽同名卡時只比名稱會拿到上一張，所以稀有度、潛能也要比
   function drawDialogHero(dialog) {
-    const hero = quickRecycle.lastDraw;
-    if (!hero) return null;
     const shown = dialog.textContent.replace(/\s+/g, '');
-    const matches = (label, value) => !value || shown.includes(`${label}${value}`);
-    return shown.includes(String(hero.name).replace(/\s+/g, '')) && matches('稀有度：', hero.tier) && matches('潛能評價：', hero.potential) ? hero : null;
+    const tier = (shown.match(/稀有度[：:](SSS|SS|S|[A-F])/i) || [])[1];
+    const potential = (shown.match(/潛能評價[：:](SSS|SS|S|[A-F])/i) || [])[1];
+    const hero = quickRecycle.lastDraw;
+    const same = (value, seen) => !value || !seen || String(value).toUpperCase() === seen.toUpperCase();
+    if (hero && shown.includes(String(hero.name).replace(/\s+/g, '')) && same(hero.tier, tier) && same(hero.potential, potential)) return hero;
+    if (!tier || !potential) return null;
+    const name = (shown.match(/^獲得英雄(.*?)稀有度[：:]/) || [])[1] || '';
+    return { name, tier: tier.toUpperCase(), potential: potential.toUpperCase() };
+  }
+
+  // 按鈕灰掉時滑鼠提示常常看不到，原因直接寫在視窗裡
+  function drawDialogNote(dialog, recycleButton) {
+    let note = dialog.querySelector('[data-quick-recycle-note]');
+    if (!note) {
+      note = document.createElement('div');
+      note.dataset.quickRecycleNote = '1';
+      note.style.cssText = 'margin-top:6px;font-size:12px;line-height:1.5';
+      (recycleButton.parentElement || dialog).insertAdjacentElement('afterend', note);
+    }
+    return note;
   }
 
   function decorateDrawDialog() {
@@ -15342,15 +15380,20 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
       return;
     }
     const hero = drawDialogHero(dialog);
-    const allowed = Boolean(hero && shouldRecycleCard(settings, hero));
+    const problems = hero ? recycleMismatch(settings, hero) : [];
+    const allowed = Boolean(hero) && problems.length === 0;
     let quick = dialog.querySelector('[data-quick-recycle]');
     const key = `${hero ? hero.id : ''}|${allowed}|${settings.quickRecycleTiers}|${settings.quickRecyclePotentials}|${settings.quickRecycleNames}`;
     if (quick && quick.dataset.key === key) return;
-    quickRecycleStatus(
-      !hero
-        ? '看到「獲得英雄」視窗，但對不到這張卡的資料'
-        : `剛抽到 ${cardText(hero)}：${allowed ? '可以快速分解' : !quickRecycleReady(settings) ? '稀有度、潛能還沒勾' : '不在快速分解條件裡'}`
-    );
+    const reason = !hero
+      ? '讀不到這張卡的稀有度、潛能（遊戲視窗格式變了？），請用遊戲的「回收」'
+      : allowed
+        ? `可以快速分解：${cardText(hero)}`
+        : `不能快速分解：${problems.join('；')}`;
+    quickRecycleStatus(`剛抽到${hero ? ` ${cardText(hero)}` : '的卡'}｜${reason}`);
+    const note = drawDialogNote(dialog, recycleButton);
+    note.textContent = `快速分解：${reason}`;
+    note.style.color = allowed ? '#4ade80' : '#fbbf24';
     if (!quick) {
       quick = document.createElement('button');
       quick.type = 'button';
@@ -15368,11 +15411,7 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     quick.textContent = '快速分解';
     quick.disabled = !allowed;
     quick.style.opacity = allowed ? '1' : '0.35';
-    quick.title = !hero
-      ? '對不到這張卡的資料（抽完重新整理過？），要回收請用遊戲的「回收」'
-      : allowed
-        ? `符合快速分解條件，按了直接放生${hotkey ? `（快捷鍵 ${hotkey.toUpperCase()}）` : ''}`
-        : `稀有度 ${hero.tier || '?'}、潛能 ${hero.potential || '?'} 不在快速分解條件裡`;
+    quick.title = allowed ? `按了直接放生${hotkey ? `（快捷鍵 ${hotkey.toUpperCase()}）` : ''}` : reason;
   }
 
   // 抽卡的回應處理完才知道是哪張卡；視窗可能比這更早出現，所以拿到資料後再補一次
@@ -27229,6 +27268,7 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     if (event.target.dataset.trainChoice) updateTrainFromChoices();
     if (event.target.dataset.cardRule) updateCardRulesFromRows();
     if (event.target.dataset.gradeGroup) updateGradeFromChecks(event.target.dataset.gradeGroup);
+    if (event.target.dataset.gradeBelow) applyGradeBelow(event.target);
     if (event.target.dataset.field === 'trainEnabled') renderTrainStatus();
     if (event.target.dataset.field === 'bossLoopEnabled') {
       // 取消勾選＝不刷了，下次勾從第 1 圈重算；目標留在現在的地方
