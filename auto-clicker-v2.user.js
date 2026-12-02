@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         愛吉吉
 // @namespace    local.auto-clicker
-// @version      6.52
+// @version      6.53
 // @description  原地狩獵，可輔助移動到目標關卡（含子區域與地形切換）；可鍛造；體力與血條低時輔助用道具補給；統計戰鬥傷害、治療、控制、擊殺
 // @match        https://myteam.swordgale.online/*
 // @grant        none
@@ -1673,7 +1673,7 @@
 
     <div data-tab="material">
       <div class="hint">鍛造材料在鍛造時輔助記（也讀鍛造工具插件的紀錄）；裝備數值在物品頁看過就會記下來，之後賣掉也還算得到</div>
-      <div class="row"><select data-role="material-mode" style="flex:1;min-width:0;padding:3px;color:#fff;background:#2a2a30;border:1px solid #44444c;border-radius:5px"><option value="tendency">材料屬性傾向（全部類型）</option><option value="regression">依材料貢獻（扣除其他材料）</option><option value="single">依單一材料</option><option value="combo">依材料組合</option><option value="enchant">附魔推測（填材料估附魔）</option><option value="table">素材表（廣測，石頭＝1）</option></select>
+      <div class="row"><select data-role="material-mode" style="flex:1;min-width:0;padding:3px;color:#fff;background:#2a2a30;border:1px solid #44444c;border-radius:5px"><option value="tendency">材料屬性傾向（全部類型）</option><option value="regression">依材料貢獻（扣除其他材料）</option><option value="sameday">同日同名對比（合金）</option><option value="single">依單一材料</option><option value="combo">依材料組合</option><option value="enchant">附魔推測（填材料估附魔）</option><option value="table">素材表（廣測，石頭＝1）</option></select>
         <select data-role="material-type" style="flex:1;min-width:0;padding:3px;color:#fff;background:#2a2a30;border:1px solid #44444c;border-radius:5px"></select></div>
       <div class="row"><select data-role="material-forger" style="flex:1;min-width:0;padding:3px;color:#fff;background:#2a2a30;border:1px solid #44444c;border-radius:5px"></select></div>
       <div class="row"><select data-role="material-sort" style="flex:1;min-width:0;padding:3px;color:#fff;background:#2a2a30;border:1px solid #44444c;border-radius:5px"><option value="count">依件數</option><option value="atk">依攻擊</option><option value="def">依防禦</option><option value="int">依智力</option><option value="lck">依幸運</option><option value="fullDur">依耐久</option><option value="wgt">依重量（輕的先）</option><option value="recyclePrice">依回收價</option></select>
@@ -17326,6 +17326,160 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
       <table style="width:100%;border-collapse:collapse;font-size:12px">${head}${body}</table>`;
   }
 
+  // ---------- 同日同名對比 ----------
+  // 名稱效果每天 00:00 換、鍛造技能每個鍛造師不同，所以只拿「同一天、同名稱、同類型、同鍛造師」的裝備互相比，
+  // 這兩個影響在同一組裡是一樣的，比值就只剩材料的差別，不用靠測名表。同組裡每兩種配方算一次比值（換成普通品質），
+  // 跨組用對數平均（數值是乘上去的）。只差一種材料換另一種的，另外合計成「X 換 Y 每個多幾 %」
+  const SAME_DAY_FIELDS = [['atk', '攻'], ['def', '防'], ['int', '智'], ['lck', '運'], ['fullDur', '耐'], ['wgt', '重']];
+  const SAME_DAY_ROW_LIMIT = 150;
+
+  function sameDayGroups(type, forger) {
+    const multipliers = qualityMultipliers();
+    const records = forgedRecords();
+    // 合金測試的存檔不會被鍛造紀錄上限丟掉，一起算；存檔沒記鍛造師，用角色名稱補
+    Object.entries(readJsonStorage(ALLOY_ARCHIVE_KEY, {}) || {}).forEach(([id, item]) => {
+      if (records.has(id) || !item) return;
+      const hero = forgeHeroes.find((entry) => entry.id === Number(item.heroId));
+      records.set(id, { ...item, forger: hero ? hero.name : `角色 ${item.heroId}` });
+    });
+    const groups = new Map();
+    records.forEach((item) => {
+      const name = String(item.name || '').trim();
+      if (!Array.isArray(item.materials) || !item.materials.length || !item.type || !item.craftedTime || !name) return;
+      if ((type && item.type !== type) || (forger && item.forger !== forger)) return;
+      const groupKey = `${localDayKey(item.craftedTime)}|${name}|${item.type}|${item.forger || ''}`;
+      if (!groups.has(groupKey)) groups.set(groupKey, { type: item.type, recipes: new Map() });
+      const recipes = groups.get(groupKey).recipes;
+      const recipeKey = recipeKeyOf(item.materials);
+      if (!recipes.has(recipeKey)) recipes.set(recipeKey, { materials: item.materials, bases: [] });
+      recipes.get(recipeKey).bases.push(baseStats(item, multipliers));
+    });
+    return groups;
+  }
+
+  function materialCounts(materials) {
+    const counts = new Map();
+    materials.forEach(([name, quantity]) => counts.set(name, (counts.get(name) || 0) + (Number(quantity) || 0)));
+    return counts;
+  }
+
+  // 少的材料種類放前面當「原本」：鐵×16 → 鐵×15、銅×1，讀起來是「加了銅」
+  function sameDayOrder(first, second) {
+    const kinds = (recipe) => new Set(recipe.materials.map(([name]) => name)).size;
+    return kinds(first) - kinds(second) || first.key.localeCompare(second.key);
+  }
+
+  function emptySameDayEntry(extra) {
+    return { ...extra, groups: 0, pieces: 0, logs: Object.fromEntries(SAME_DAY_FIELDS.map(([field]) => [field, []])) };
+  }
+
+  function sameDayComparisons(type, forger) {
+    const pairs = new Map();
+    const swaps = new Map();
+    let groupCount = 0;
+    let usedGroups = 0;
+    sameDayGroups(type, forger).forEach((group) => {
+      groupCount++;
+      if (group.recipes.size < 2) return;
+      usedGroups++;
+      const recipes = [...group.recipes.entries()].map(([key, recipe]) => ({ key, ...recipe })).sort(sameDayOrder);
+      const average = (bases, field) => bases.reduce((sum, base) => sum + base[field], 0) / bases.length;
+      recipes.forEach((from, index) => {
+        recipes.slice(index + 1).forEach((to) => {
+          const fromCounts = materialCounts(from.materials);
+          const toCounts = materialCounts(to.materials);
+          const names = [...new Set([...fromCounts.keys(), ...toCounts.keys()])];
+          const removed = names.filter((name) => (fromCounts.get(name) || 0) > (toCounts.get(name) || 0)).map((name) => [name, fromCounts.get(name) - (toCounts.get(name) || 0)]);
+          const added = names.filter((name) => (toCounts.get(name) || 0) > (fromCounts.get(name) || 0)).map((name) => [name, toCounts.get(name) - (fromCounts.get(name) || 0)]);
+          const logs = Object.fromEntries(
+            SAME_DAY_FIELDS.map(([field]) => {
+              const before = average(from.bases, field);
+              const after = average(to.bases, field);
+              return [field, before > 0 && after > 0 ? Math.log(after / before) : null];
+            })
+          );
+          const pieces = from.bases.length + to.bases.length;
+          const pairKey = `${group.type}|${from.key}→${to.key}`;
+          if (!pairs.has(pairKey)) pairs.set(pairKey, emptySameDayEntry({ type: group.type, from: from.key, to: to.key, removed, added }));
+          addSameDayLogs(pairs.get(pairKey), logs, pieces);
+          // 一種換一種、數量一樣：換算成每個的效果，不同底材的情況合在一起看
+          if (removed.length === 1 && added.length === 1 && removed[0][1] === added[0][1]) {
+            const amount = added[0][1];
+            const swapKey = `${group.type}|${removed[0][0]}→${added[0][0]}`;
+            if (!swaps.has(swapKey)) swaps.set(swapKey, emptySameDayEntry({ type: group.type, out: removed[0][0], in: added[0][0], contexts: new Set() }));
+            const entry = swaps.get(swapKey);
+            entry.contexts.add(from.key);
+            addSameDayLogs(entry, Object.fromEntries(Object.entries(logs).map(([field, value]) => [field, value === null ? null : value / amount])), pieces);
+          }
+        });
+      });
+    });
+    return { pairs: [...pairs.values()], swaps: [...swaps.values()], groupCount, usedGroups };
+  }
+
+  function addSameDayLogs(entry, logs, pieces) {
+    entry.groups++;
+    entry.pieces += pieces;
+    Object.entries(logs).forEach(([field, value]) => {
+      if (value !== null) entry.logs[field].push(value);
+    });
+  }
+
+  // 平均和誤差都在對數上算，最後換回百分比；只有一組時沒有誤差，當成還看不準
+  function sameDayStat(values) {
+    if (!values.length) return null;
+    const mean = values.reduce((sum, value) => sum + value, 0) / values.length;
+    const spread = values.length > 1 ? Math.sqrt(values.reduce((sum, value) => sum + (value - mean) ** 2, 0) / (values.length - 1) / values.length) : Infinity;
+    return { percent: (Math.exp(mean) - 1) * 100, sure: Math.abs(mean) > 2 * spread };
+  }
+
+  function sameDayCells(entry) {
+    return SAME_DAY_FIELDS.map(([field]) => {
+      const stat = sameDayStat(entry.logs[field]);
+      if (!stat || Math.abs(stat.percent) < 0.05) return '<td style="text-align:right;color:#52525b">-</td>';
+      const good = field === 'wgt' ? stat.percent < 0 : stat.percent > 0;
+      return `<td style="text-align:right;color:${good ? '#4ade80' : '#f87171'};opacity:${stat.sure ? 1 : 0.45}">${stat.percent > 0 ? '+' : ''}${stat.percent.toFixed(1)}%</td>`;
+    }).join('');
+  }
+
+  function sameDaySorter(sortKey) {
+    const field = SAME_DAY_FIELDS.some(([key]) => key === sortKey) ? sortKey : null;
+    const percent = (entry) => (sameDayStat(entry.logs[field]) || { percent: 0 }).percent;
+    if (!field) return (first, second) => second.groups - first.groups || second.pieces - first.pieces;
+    return (first, second) => (field === 'wgt' ? percent(first) - percent(second) : percent(second) - percent(first));
+  }
+
+  function sameDayHtml(type, forger, sortKey, filter) {
+    const { pairs, swaps, groupCount, usedGroups } = sameDayComparisons(type, forger);
+    if (!groupCount) return '<div class="hint">還沒有記到材料和名稱的鍛造紀錄</div>';
+    if (!pairs.length) {
+      return `<div class="hint">${groupCount} 組「同一天＋同名稱＋同類型＋同鍛造師」裡，還沒有一組做過兩種以上的配方，比不出來。同一天用同一個名稱換幾種配方做（或用「鍛造 → 合金測試」）就有資料</div>`;
+    }
+    const matches = (words) => !filter || words.some((word) => word.includes(filter));
+    const head = `<tr><th style="text-align:left">${type ? '' : '類型・'}變化</th><th title="幾組同日同名可以比／共幾件">組/件</th>${SAME_DAY_FIELDS.map(([, label]) => `<th>${label}</th>`).join('')}</tr>`;
+    const typeText = (entry) => (type ? '' : `<span style="color:#93c5fd">${escapeHtml(entry.type)}</span> `);
+    const swapRows = swaps
+      .filter((entry) => matches([entry.out, entry.in]))
+      .sort(sameDaySorter(sortKey))
+      .slice(0, SAME_DAY_ROW_LIMIT)
+      .map((entry) => `<tr><td style="text-align:left">${typeText(entry)}${escapeHtml(entry.in)} 換掉 ${escapeHtml(entry.out)}<div class="hint" style="font-size:11px">${[...entry.contexts].slice(0, 2).map(escapeHtml).join('；')}${entry.contexts.size > 2 ? ` 等 ${entry.contexts.size} 種底` : ''}</div></td><td style="text-align:right">${entry.groups}/${entry.pieces}</td>${sameDayCells(entry)}</tr>`)
+      .join('');
+    const diffText = (list, sign) => list.map(([name, quantity]) => `${sign}${escapeHtml(name)}×${quantity}`).join(' ');
+    const pairRows = pairs
+      .filter((entry) => matches([entry.from, entry.to]))
+      .sort(sameDaySorter(sortKey))
+      .slice(0, SAME_DAY_ROW_LIMIT)
+      .map((entry) => `<tr><td style="text-align:left">${typeText(entry)}<span style="color:#f87171">${diffText(entry.removed, '−')}</span> <span style="color:#4ade80">${diffText(entry.added, '＋')}</span><div class="hint" style="font-size:11px">${escapeHtml(entry.from)} → ${escapeHtml(entry.to)}</div></td><td style="text-align:right">${entry.groups}/${entry.pieces}</td>${sameDayCells(entry)}</tr>`)
+      .join('');
+    return `<div class="hint">只拿<b>同一天、同名稱、同類型、同鍛造師</b>的裝備互相比，名稱和鍛造技能的影響在同一組裡一樣，不用測名表。數值先換成普通品質；％＝後面的配方比前面多幾 %，跨組用乘法平均。淡色＝只有 1 組，或組跟組差太多（不到 2 倍誤差），還看不準</div>
+      <div class="hint">共 ${groupCount} 組，其中 ${usedGroups} 組有做兩種以上配方可以比（${pairs.length} 種配方對照）</div>
+      <div class="subhead">一種換一種（每換 1 個）</div>
+      ${swapRows ? `<table class="combat">${head}${swapRows}</table><div class="hint">只算「少 N 個甲、多 N 個乙」這種對照，換算成每換 1 個的效果；小字是在什麼底材上比的。合金效果可能跟底材有關，底材不同的會合在一起，差很多時看下面逐組的</div>` : '<div class="hint">還沒有只換一種材料的對照</div>'}
+      <div class="subhead">逐組配方對照</div>
+      ${pairRows ? `<table class="combat">${head}${pairRows}</table>` : '<div class="hint">沒有符合搜尋的對照</div>'}
+      ${pairs.length > SAME_DAY_ROW_LIMIT ? `<div class="hint">只列前 ${SAME_DAY_ROW_LIMIT} 筆，用搜尋或類型縮小範圍</div>` : ''}`;
+  }
+
   function renderMaterialSummary(...args) {
     return perfTimed('材料統計', () => renderMaterialSummaryUntimed(...args));
   }
@@ -17366,6 +17520,12 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
       }
       box.innerHTML = result.header + result.cards;
       lastMaterialCards = { html: `<div style="grid-column:1/-1">${result.header}</div>${result.cards}`, title: `材料屬性傾向${forgerSelect.value ? `・${forgerSelect.value}` : ''}` };
+      return;
+    }
+    if (mode === 'sameday') {
+      const html = sameDayHtml(typeSelect.value, forgerSelect.value, panel.querySelector('[data-role="material-sort"]').value, panel.querySelector('[data-role="material-filter"]').value.trim());
+      panel.querySelector('[data-role="material-summary"]').innerHTML = html;
+      lastMaterialCards = { html: `<div style="grid-column:1/-1">${html}</div>`, title: `同日同名對比：${typeSelect.value || '全部類型'}${forgerSelect.value ? `・${forgerSelect.value}` : ''}` };
       return;
     }
     if (mode === 'enchant') {
