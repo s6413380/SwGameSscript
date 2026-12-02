@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         愛吉吉
 // @namespace    local.auto-clicker
-// @version      6.54
+// @version      6.55
 // @description  原地狩獵，可輔助移動到目標關卡（含子區域與地形切換）；可鍛造；體力與血條低時輔助用道具補給；統計戰鬥傷害、治療、控制、擊殺
 // @match        https://myteam.swordgale.online/*
 // @grant        none
@@ -658,13 +658,13 @@
     forgeRecipeRepeat: 0,
     // 配方頁按「加入／改用」時，這個配方敲幾次就換回角色原本的配方（0＝一直用）
     forgeRecipeLimit: 0,
-    // 自動抽卡：在遊戲物品頁照手動的方式按「使用」，抽到的卡照規則按回收或確定
-    autoDrawItem: '英雄券',
-    autoDrawCount: 10,
-    autoDrawRecycle: '',
-    autoDrawMinSeconds: 4,
-    autoDrawMaxSeconds: 12,
-    autoDrawRecycleMaxLevel: 1,
+    // 抽卡：「獲得英雄」視窗加快速分解（條件符合才按得下去），物品頁快捷鍵替你按道具的「使用」
+    quickRecycleEnabled: true,
+    quickRecycleRules: '',
+    quickRecycleMaxLevel: 1,
+    drawHotkey: 'D',
+    drawRecycleHotkey: 'R',
+    drawHotkeyItem: '英雄券',
     // 掉落名稱包含這些字就提醒（逗號分隔）
     lootRareNames: '英雄券',
     lootRarePause: false,
@@ -938,6 +938,10 @@
     } catch {
       // 讀不到就用預設值
     }
+    // 6.54 自動抽卡的回收規則改成快速分解條件，其他自動抽卡設定拿掉了
+    if (saved && saved.autoDrawRecycle && !saved.quickRecycleRules) saved.quickRecycleRules = saved.autoDrawRecycle;
+    if (saved && saved.autoDrawRecycleMaxLevel && !saved.quickRecycleMaxLevel) saved.quickRecycleMaxLevel = saved.autoDrawRecycleMaxLevel;
+    if (saved) ['autoDrawItem', 'autoDrawCount', 'autoDrawRecycle', 'autoDrawMinSeconds', 'autoDrawMaxSeconds', 'autoDrawRecycleMaxLevel'].forEach((key) => delete saved[key]);
     // 舊版目標關卡是一段文字（例如「大草原 20」），拆成區域與第幾關
     if (saved && saved.stageTarget && !saved.stageTargetArea) {
       const match = String(saved.stageTarget).trim().match(/^(.*?)\s*(\d+)$/);
@@ -1888,16 +1892,16 @@
 
     <div data-tab="draw">
       <fieldset style="border:1px solid #44444c;border-radius:6px;padding:4px 8px;margin:0 0 8px">
-        <legend>自動抽卡</legend>
-        <div class="row">道具<input data-field="autoDrawItem" placeholder="英雄券" style="flex:1;min-width:0">抽 ${numberInput('autoDrawCount', 'min="0"')} 張（0＝抽到沒有）</div>
-        <div class="row">每抽間隔 ${numberInput('autoDrawMinSeconds', 'min="1"')}～${numberInput('autoDrawMaxSeconds', 'min="1"')} 秒</div>
-        <div class="row">自動回收<input data-field="autoDrawRecycle" placeholder="卡名、卡名 潛能D以下、稀有度C以下 潛能E以下" style="flex:1;min-width:0"></div>
-        <div class="hint">用、分開，同一條裡用空白分開的條件要全部符合才回收：卡名、稀有度X（或寫品質X）、潛能X；X 後面加「以下」或寫成 ≤X＝這個等級或更差（SSS＞SS＞S＞A＞B＞C＞D＞E＞F）。例：「哥布林 潛能D以下」＝哥布林而且潛能 D、E、F 才回收。沒寫到的卡按「確定」留下</div>
-        <div class="row"><button data-action="auto-draw-start" style="font-weight:bold">開始抽卡</button><button data-action="auto-draw-stop">停止</button></div>
-        <div class="row"><button data-action="auto-draw-recycle-now">一鍵回收（照上面的規則）</button>等級 ≤ ${numberInput('autoDrawRecycleMaxLevel', 'min="1"')}</div>
-        <div class="hint">一鍵回收：從英雄列表挑符合規則的，先列出來讓你確認再放生；只挑閒置、不在隊伍、沒穿裝備、等級不超過上限的</div>
-        <div data-role="auto-draw-status" class="hint"></div>
-        <div class="hint">會切到遊戲的物品頁，跟手動一樣按道具那列的「使用」，跳出「獲得英雄」後看一下再按「回收」→「確認」或「確定」，每一步都隨機停一下，偶爾會停久一點。按鈕模式打怪中不能用（要待在狩獵頁）；遇到活人驗證或道具用完就停</div>
+        <legend>快速分解與快捷鍵抽卡</legend>
+        <label class="row"><input data-field="quickRecycleEnabled" type="checkbox" style="flex:none;width:auto"> 在遊戲的「獲得英雄」視窗加「快速分解」按鈕</label>
+        <div class="row">條件<input data-field="quickRecycleRules" placeholder="稀有度C以下 潛能D以下、潛能F" style="flex:1;min-width:0"></div>
+        <div class="hint">符合條件的卡，「快速分解」才按得下去：按一下就替你按遊戲的「回收」和放生視窗的「確認」；不符合的灰掉，要分解就用遊戲自己的按鈕。寫法：用、分開多條，任一條符合就行；同一條用空白分開的要全部符合。可以寫卡名、稀有度X（或品質X）、潛能X，X 後面加「以下」＝這級或更差（SSS＞SS＞S＞A＞B＞C＞D＞E＞F）</div>
+        <div class="row">抽卡快捷鍵<input data-field="drawHotkey" style="width:40px;flex:none">快速分解快捷鍵<input data-field="drawRecycleHotkey" style="width:40px;flex:none"></div>
+        <div class="row">快捷鍵抽的道具<input data-field="drawHotkeyItem" placeholder="英雄券" style="flex:1;min-width:0"></div>
+        <div class="hint">在遊戲物品頁按抽卡快捷鍵＝替你按那個道具的「使用」；上一張的「獲得英雄」視窗還開著時，先替你按「確定」關掉，再按一次才抽下一張。快速分解快捷鍵只在視窗開著、而且符合條件時有用。留空＝不用快捷鍵；在輸入框打字時不會觸發</div>
+        <div class="row"><button data-action="quick-recycle-all">一鍵分解英雄列表裡符合的</button>等級 ≤ ${numberInput('quickRecycleMaxLevel', 'min="1"')}</div>
+        <div class="hint">照同一組條件挑英雄列表，只挑閒置、不在隊伍、沒穿裝備、等級不超過上限的，列清單確認後才放生</div>
+        <div data-role="quick-recycle-status" class="hint"></div>
       </fieldset>
       <div class="hint">在遊戲物品頁用英雄券這類道具抽卡時輔助記下抽到什麼。開了雲端同步會上傳，也能看大家（照雲端頁的署名分上傳者）的紀錄</div>
       <div class="row"><select data-role="draw-scope" style="flex:none;max-width:120px;padding:2px;color:#fff;background:#2a2a30;border:1px solid #44444c;border-radius:5px"></select><select data-role="draw-item" style="flex:1;min-width:0;padding:2px;color:#fff;background:#2a2a30;border:1px solid #44444c;border-radius:5px"></select><button data-action="draw-clear">清除紀錄</button></div>
@@ -12806,12 +12810,8 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
       watchPlayer(Number(event.target.dataset.playerId || panel.querySelector('[data-role="player-id"]').value.trim()));
     } else if (action === 'player-unwatch') {
       unwatchPlayer(Number(event.target.dataset.playerId));
-    } else if (action === 'auto-draw-start') {
-      startAutoDraw();
-    } else if (action === 'auto-draw-stop') {
-      stopAutoDraw('已停止');
-    } else if (action === 'auto-draw-recycle-now') {
-      recycleMatchingHeroes().catch((error) => autoDrawStatus(`一鍵回收失敗：${error.message}`));
+    } else if (action === 'quick-recycle-all') {
+      recycleMatchingHeroes().catch((error) => quickRecycleStatus(`一鍵分解失敗：${error.message}`));
     } else if (action === 'draw-clear') {
       if (window.confirm('要清除這個帳號的抽卡紀錄嗎？清掉就找不回來')) {
         writeJsonStorage(DRAW_LOG_KEY, []);
@@ -13500,10 +13500,10 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
               const data = parseJsonText(responseText);
               if (data && Array.isArray(data.prizes)) recordScratch(requestBody, data);
             }
-            if (itemUseMatch && autoDraw.running) autoDraw.response = { ok: response.ok, status: response.status, data: parseJsonText(responseText) };
             if (response.ok && itemUseMatch) {
               const data = parseJsonText(responseText);
               if (data && data.drawResult) {
+                quickRecycle.lastDraw = data.drawResult;
                 recordDraw(itemUseMatch[1], data);
                 markMiningHeroesStale();
               }
@@ -15199,13 +15199,14 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     if (activeTab === 'draw') renderDrawStats();
   }
 
-  // ---------- 自動抽卡 ----------
-  // 不直接打 API：在物品頁按遊戲自己的按鈕，「獲得英雄」「放生」視窗都是遊戲真的跳出來的，請求也跟手動一模一樣
+  // ---------- 快速分解、快捷鍵抽卡 ----------
+  // 抽卡還是玩家自己按（快捷鍵＝替你按遊戲那列的「使用」），「獲得英雄」視窗是遊戲自己跳的。
+  // 視窗裡多一顆「快速分解」：符合設定的稀有度、潛能才按得下去，按了替你按遊戲的「回收」再按「放生」視窗的「確認」
   // 稀有度、潛能共用同一套等級（遊戲的顏色表），由好到差
   const CARD_GRADE_ORDER = ['SSS', 'SS', 'S', 'A', 'B', 'C', 'D', 'E', 'F'];
-  const autoDraw = { running: false, runId: 0, done: 0, recycled: 0, response: null };
+  const quickRecycle = { lastDraw: null, busy: false };
 
-  // 每一條（、分開）裡的條件都符合才回收；條件之間用空白分開。
+  // 每一條（、分開）裡的條件都符合才算；條件之間用空白分開。
   // 潛能／稀有度（品質）後面可接 ≤ 或「以下」＝這個等級或更差
   function parseRecycleRules(textValue) {
     return String(textValue || '')
@@ -15233,66 +15234,13 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     );
   }
 
-  // 一鍵回收：照同一套規則挑英雄列表裡的卡。只挑閒置、不在隊伍、沒穿裝備、等級不超過上限的，免得回收到在用的
-  async function recycleMatchingHeroes() {
-    const settings = readSettingsFromPanel();
-    const rules = parseRecycleRules(settings.autoDrawRecycle);
-    if (!rules.length) {
-      autoDrawStatus('先在「自動回收」填規則');
-      return;
-    }
-    if (autoDraw.running) {
-      autoDrawStatus('自動抽卡中，先停止再一鍵回收');
-      return;
-    }
-    const maxLevel = Math.max(1, Number(settings.autoDrawRecycleMaxLevel) || 1);
-    autoDrawStatus('讀取英雄列表…');
-    const heroes = (await requestGameApi(HEROES_API)).heroes || [];
-    const wearing = (hero) => ['equipments', 'equipped'].some((field) => Array.isArray(hero[field]) && hero[field].length);
-    const targets = heroes.filter(
-      (hero) => shouldRecycleCard(rules, hero) && Number(hero.actionState) === 0 && !hero.selected && !wearing(hero) && (Number(hero.lv) || 1) <= maxLevel
-    );
-    if (!targets.length) {
-      autoDrawStatus(`沒有符合規則的英雄（只挑閒置、不在隊伍、沒穿裝備、Lv ${maxLevel} 以下）`);
-      return;
-    }
-    const list = targets.map((hero) => `${hero.name}${hero.type && hero.type !== hero.name ? `〔${hero.type}〕` : ''} Lv${hero.lv || 1} 稀有度${hero.tier || '?'} 潛能${hero.potential || '?'}`);
-    if (!window.confirm(`要回收（放生）這 ${targets.length} 隻嗎？無法復原\n\n${list.join('\n')}`)) {
-      autoDrawStatus('已取消一鍵回收');
-      return;
-    }
-    let done = 0;
-    for (const [index, hero] of targets.entries()) {
-      try {
-        await requestGameApi(`${HEROES_API}/${hero.id}/recycle`, { method: 'POST' });
-        done++;
-        logItemUse(`［抽卡］一鍵回收 ${list[index]}`);
-        autoDrawStatus(`一鍵回收：${done}/${targets.length}`);
-      } catch (error) {
-        autoDrawLog(`一鍵回收停在第 ${index + 1} 隻（${hero.name}）：${error.message}`);
-        break;
-      }
-      if (index < targets.length - 1) await wait(randomGap(1000, 3000));
-    }
-    refreshGameView([['heroes'], ['profile']]);
-    autoDrawLog(`一鍵回收完成：回收 ${done}/${targets.length} 隻`);
+  function cardText(hero) {
+    return `${hero.name}${hero.type && hero.type !== hero.name ? `〔${hero.type}〕` : ''}（稀有度 ${hero.tier || '?'}，潛能 ${hero.potential || '?'}）`;
   }
 
-  function autoDrawStatus(message) {
-    const element = panel.querySelector('[data-role="auto-draw-status"]');
+  function quickRecycleStatus(message) {
+    const element = panel.querySelector('[data-role="quick-recycle-status"]');
     if (element) element.textContent = message;
-  }
-
-  function autoDrawLog(message) {
-    autoDrawStatus(message);
-    logItemUse(`［抽卡］${message}`);
-  }
-
-  function stopAutoDraw(message) {
-    if (!autoDraw.running) return;
-    autoDraw.running = false;
-    autoDraw.runId++;
-    autoDrawLog(`${message}（這次抽 ${autoDraw.done} 張，回收 ${autoDraw.recycled} 張）`);
   }
 
   function gameDialogs() {
@@ -15316,14 +15264,12 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     button.click();
   }
 
-  async function waitUntil(check, timeout) {
-    const runId = autoDraw.runId;
+  async function waitForElement(find, timeout) {
     const end = Date.now() + timeout;
     while (Date.now() < end) {
-      if (runId !== autoDraw.runId) return null;
-      const found = check();
+      const found = find();
       if (found) return found;
-      await wait(250);
+      await wait(100);
     }
     return null;
   }
@@ -15337,134 +15283,160 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     });
   }
 
-  function goToItemsPage() {
-    if (isItemsPage()) return;
-    const link = [...document.querySelectorAll('a[href]')].find((anchor) => !panel.contains(anchor) && new URL(anchor.href, location.href).pathname === '/items');
-    if (link) {
-      link.click();
-    } else {
-      history.pushState(null, '', '/items');
-      window.dispatchEvent(new PopStateEvent('popstate', { state: null }));
-    }
+  // 視窗顯示的名稱對得上剛抽到的才用；對不上（例如抽完重新整理過）就不給快速分解
+  function drawDialogHero(dialog) {
+    const hero = quickRecycle.lastDraw;
+    return hero && dialog.textContent.includes(hero.name) ? hero : null;
   }
 
-  function startAutoDraw() {
+  function decorateDrawDialog() {
     const settings = readSettingsFromPanel();
-    if (autoDraw.running) return;
-    if (state.running && !isApiHunt(settings)) {
-      autoDrawStatus('按鈕模式打怪要待在狩獵頁，先停止打怪或改用 API 打怪');
-      return;
+    const dialog = gameDialog(/^獲得英雄/);
+    if (!dialog || !settings.quickRecycleEnabled) return;
+    const recycleButton = buttonByText(dialog, '回收');
+    if (!recycleButton) return;
+    const hero = drawDialogHero(dialog);
+    const allowed = Boolean(hero && shouldRecycleCard(parseRecycleRules(settings.quickRecycleRules), hero));
+    let quick = dialog.querySelector('[data-quick-recycle]');
+    const key = `${hero ? hero.id : ''}|${allowed}|${settings.quickRecycleRules}`;
+    if (quick && quick.dataset.key === key) return;
+    if (!quick) {
+      quick = document.createElement('button');
+      quick.type = 'button';
+      quick.dataset.quickRecycle = '1';
+      quick.className = recycleButton.className;
+      recycleButton.insertAdjacentElement('beforebegin', quick);
+      quick.addEventListener('click', (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        runQuickRecycle(dialog);
+      });
     }
-    const itemName = String(settings.autoDrawItem || '').trim();
-    if (!itemName) {
-      autoDrawStatus('先填要用的道具');
-      return;
-    }
-    Object.assign(autoDraw, { running: true, runId: autoDraw.runId + 1, done: 0, recycled: 0 });
-    autoDrawLog(`開始用「${itemName}」抽卡${Number(settings.autoDrawCount) > 0 ? `，抽 ${settings.autoDrawCount} 張` : '，抽到沒有'}`);
-    runAutoDraw(autoDraw.runId).catch((error) => stopAutoDraw(`出錯停止：${error.message}`));
+    const hotkey = String(settings.drawRecycleHotkey || '').trim();
+    quick.dataset.key = key;
+    quick.textContent = '快速分解';
+    quick.disabled = !allowed;
+    quick.style.opacity = allowed ? '1' : '0.35';
+    quick.title = !hero
+      ? '對不到這張卡的資料（抽完重新整理過？），要回收請用遊戲的「回收」'
+      : allowed
+        ? `符合快速分解條件，按了直接放生${hotkey ? `（快捷鍵 ${hotkey.toUpperCase()}）` : ''}`
+        : `稀有度 ${hero.tier || '?'}、潛能 ${hero.potential || '?'} 不在快速分解條件裡`;
   }
 
-  async function runAutoDraw(runId) {
-    const alive = () => runId === autoDraw.runId && autoDraw.running;
-    while (alive()) {
-      const settings = readSettingsFromPanel();
-      const itemName = String(settings.autoDrawItem || '').trim();
-      const target = Number(settings.autoDrawCount) || 0;
-      if (target > 0 && autoDraw.done >= target) {
-        stopAutoDraw('抽完了');
+  async function runQuickRecycle(dialog) {
+    const settings = readSettingsFromPanel();
+    const hero = drawDialogHero(dialog);
+    if (quickRecycle.busy || !hero || !shouldRecycleCard(parseRecycleRules(settings.quickRecycleRules), hero)) return;
+    const recycleButton = buttonByText(dialog, '回收');
+    if (!recycleButton) return;
+    quickRecycle.busy = true;
+    try {
+      pressButton(recycleButton);
+      const confirm = await waitForElement(() => gameDialog(/^放生/), 5000);
+      const confirmButton = confirm && buttonByText(confirm, '確認');
+      if (!confirmButton) {
+        showToast('沒看到放生確認視窗，請自己按');
         return;
       }
-      if (gameDialogs().length) {
-        autoDrawStatus('遊戲有視窗開著，等它關掉');
-        await wait(1500);
-        continue;
-      }
-      goToItemsPage();
-      const row = await waitUntil(() => drawItemRow(itemName), 15000);
-      if (!alive()) return;
-      if (!row) {
-        stopAutoDraw(`物品頁找不到可以用的「${itemName}」（用完了，或名稱不對）`);
-        return;
-      }
-      autoDraw.response = null;
-      pressButton(buttonByText(row, '使用'));
-      const response = await waitUntil(() => autoDraw.response, 20000);
-      if (!alive()) return;
-      if (!response) {
-        stopAutoDraw('按了使用但伺服器沒回應');
-        return;
-      }
-      if (!response.ok) {
-        const message = (response.data && response.data.message) || `HTTP ${response.status}`;
-        if (response.status === 403 && /CAPTCHA/i.test(JSON.stringify(response.data || ''))) {
-          stopAutoDraw('伺服器要求活人驗證，已停止');
-          alertUser('自動抽卡：伺服器要求活人驗證，已停止', { paused: true });
-        } else {
-          stopAutoDraw(`使用失敗：${message}`);
-        }
-        return;
-      }
-      const hero = response.data && response.data.drawResult;
-      if (!hero) {
-        stopAutoDraw(`「${itemName}」用了沒有抽到英雄，不是抽卡道具？`);
-        return;
-      }
-      autoDraw.done++;
-      const dialog = await waitUntil(() => gameDialog(/^獲得英雄/), 8000);
-      if (!alive()) return;
-      if (!dialog) {
-        stopAutoDraw('沒看到「獲得英雄」視窗');
-        return;
-      }
-      const recycle = shouldRecycleCard(parseRecycleRules(settings.autoDrawRecycle), hero);
-      const card = `${hero.name}（稀有度 ${hero.tier || '?'}，潛能 ${hero.potential || '?'}）`;
-      autoDrawStatus(`第 ${autoDraw.done} 張：${card}，看一下…`);
-      // 看卡的時間：要回收的多看一下才按
-      await wait(recycle ? randomGap(2000, 5000) : randomGap(1200, 3500));
-      if (!alive()) return;
-      if (recycle) {
-        const recycleButton = buttonByText(dialog, '回收');
-        if (!recycleButton) {
-          stopAutoDraw(`${card} 要回收，但找不到「回收」按鈕`);
-          return;
-        }
-        pressButton(recycleButton);
-        const confirm = await waitUntil(() => gameDialog(/^放生/), 5000);
-        if (!alive()) return;
-        const confirmButton = confirm && buttonByText(confirm, '確認');
-        if (!confirmButton) {
-          stopAutoDraw(`${card} 要回收，但沒看到放生確認視窗`);
-          return;
-        }
-        await wait(randomGap(800, 2200));
-        if (!alive()) return;
-        pressButton(confirmButton);
-        const closed = await waitUntil(() => !gameDialog(/^放生|^獲得英雄/), 15000);
-        if (!alive()) return;
-        if (!closed) {
-          stopAutoDraw(`${card} 回收沒成功（視窗還開著）`);
-          return;
-        }
-        autoDraw.recycled++;
-        autoDrawLog(`第 ${autoDraw.done} 張：${card} → 回收`);
-      } else {
-        const okButton = buttonByText(dialog, '確定');
-        if (!okButton) {
-          stopAutoDraw(`${card}：找不到「確定」按鈕`);
-          return;
-        }
-        pressButton(okButton);
-        autoDrawLog(`第 ${autoDraw.done} 張：${card} → 留下`);
-      }
-      // 每抽之間隨機停；偶爾分心停久一點
-      const minimum = Math.max(1, Number(settings.autoDrawMinSeconds) || 4);
-      const maximum = Math.max(minimum, Number(settings.autoDrawMaxSeconds) || minimum);
-      const pause = randomGap(minimum * 1000, maximum * 1000) + (Math.random() < 0.08 ? randomGap(15000, 45000) : 0);
-      if (target > 0 && autoDraw.done >= target) continue;
-      autoDrawStatus(`已抽 ${autoDraw.done} 張（回收 ${autoDraw.recycled}），${Math.round(pause / 1000)} 秒後抽下一張`);
-      await wait(pause);
+      // 放生視窗讓它出現一下再按，看得到發生了什麼
+      await wait(randomGap(300, 700));
+      pressButton(confirmButton);
+      logItemUse(`［抽卡］快速分解 ${cardText(hero)}`);
+    } finally {
+      quickRecycle.busy = false;
     }
+  }
+
+  function hotkeyMatches(event, key) {
+    const wanted = String(key || '').trim().toUpperCase();
+    return Boolean(wanted) && !event.ctrlKey && !event.altKey && !event.metaKey && String(event.key || '').toUpperCase() === wanted;
+  }
+
+  function typingInField(event) {
+    const target = event.target;
+    return Boolean(target && (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName)));
+  }
+
+  function onDrawHotkey(event) {
+    if (event.repeat || typingInField(event) || !isItemsPage()) return;
+    const settings = readSettingsFromPanel();
+    const drawDialog = gameDialog(/^獲得英雄/);
+    if (drawDialog && hotkeyMatches(event, settings.drawRecycleHotkey)) {
+      event.preventDefault();
+      runQuickRecycle(drawDialog);
+      return;
+    }
+    if (!hotkeyMatches(event, settings.drawHotkey)) return;
+    event.preventDefault();
+    // 上一張的視窗還開著：先替你按確定收起來，再按一次才抽下一張，免得沒看到抽了什麼
+    if (drawDialog) {
+      const okButton = buttonByText(drawDialog, '確定');
+      if (okButton) pressButton(okButton);
+      return;
+    }
+    if (gameDialogs().length) return;
+    const itemName = String(settings.drawHotkeyItem || '').trim();
+    const row = itemName && drawItemRow(itemName);
+    if (!row) {
+      showToast(`物品頁找不到可以用的「${itemName}」`);
+      return;
+    }
+    pressButton(buttonByText(row, '使用'));
+  }
+
+  document.addEventListener('keydown', onDrawHotkey, true);
+
+  // 「獲得英雄」視窗是 React 動態掛上去的，有出現就補上快速分解；只看物品頁，畫面一直動時合併成一次
+  let drawDialogPending = null;
+  new MutationObserver(() => {
+    if (drawDialogPending || tabShutDown || !isItemsPage()) return;
+    drawDialogPending = setTimeout(() => {
+      drawDialogPending = null;
+      perfTimed('監看：抽卡視窗', decorateDrawDialog);
+    }, 150);
+  }).observe(document.documentElement, { subtree: true, childList: true });
+
+  // 一鍵分解：照同一組條件挑英雄列表裡的卡。只挑閒置、不在隊伍、沒穿裝備、等級不超過上限的，免得分解到在用的
+  async function recycleMatchingHeroes() {
+    const settings = readSettingsFromPanel();
+    const rules = parseRecycleRules(settings.quickRecycleRules);
+    if (!rules.length) {
+      quickRecycleStatus('先填快速分解條件');
+      return;
+    }
+    const maxLevel = Math.max(1, Number(settings.quickRecycleMaxLevel) || 1);
+    quickRecycleStatus('讀取英雄列表…');
+    const heroes = (await requestGameApi(HEROES_API)).heroes || [];
+    const wearing = (hero) => ['equipments', 'equipped'].some((field) => Array.isArray(hero[field]) && hero[field].length);
+    const targets = heroes.filter(
+      (hero) => shouldRecycleCard(rules, hero) && Number(hero.actionState) === 0 && !hero.selected && !wearing(hero) && (Number(hero.lv) || 1) <= maxLevel
+    );
+    if (!targets.length) {
+      quickRecycleStatus(`沒有符合條件的英雄（只挑閒置、不在隊伍、沒穿裝備、Lv ${maxLevel} 以下）`);
+      return;
+    }
+    const list = targets.map((hero) => `${cardText(hero)} Lv${hero.lv || 1}`);
+    if (!window.confirm(`要分解（放生）這 ${targets.length} 隻嗎？無法復原\n\n${list.join('\n')}`)) {
+      quickRecycleStatus('已取消一鍵分解');
+      return;
+    }
+    let done = 0;
+    for (const [index, hero] of targets.entries()) {
+      try {
+        await requestGameApi(`${HEROES_API}/${hero.id}/recycle`, { method: 'POST' });
+        done++;
+        logItemUse(`［抽卡］一鍵分解 ${list[index]}`);
+        quickRecycleStatus(`一鍵分解：${done}/${targets.length}`);
+      } catch (error) {
+        quickRecycleStatus(`一鍵分解停在第 ${index + 1} 隻（${hero.name}）：${error.message}`);
+        break;
+      }
+      if (index < targets.length - 1) await wait(randomGap(1000, 3000));
+    }
+    refreshGameView([['heroes'], ['profile']]);
+    logItemUse(`［抽卡］一鍵分解完成：${done}/${targets.length} 隻`);
+    if (done === targets.length) quickRecycleStatus(`一鍵分解完成：${done} 隻`);
   }
 
   function countBy(draws, key) {
