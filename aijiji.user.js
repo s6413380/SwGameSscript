@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         愛吉吉
 // @namespace    local.auto-clicker
-// @version      6.51
+// @version      6.52
 // @description  原地狩獵，可輔助移動到目標關卡（含子區域與地形切換）；可鍛造；體力與血條低時輔助用道具補給；統計戰鬥傷害、治療、控制、擊殺
 // @match        https://myteam.swordgale.online/*
 // @grant        none
@@ -1510,7 +1510,7 @@
 
     <div data-tab="bossLoop">
       <label class="row"><input data-field="bossLoopEnabled" type="checkbox" style="flex:none;width:auto"> <b>來回刷王</b>（要開「用 API 打怪」，打怪執行中才會動）</label>
-      <div class="hint">打勾後：從起點層一層層前行到頂層（沿路每層都會打），到頂層後回到起點層，算一圈；刷滿圈數就取消勾選，改去下面設定的地方原地狩獵。途中碰到避難、練等，先照那邊的走</div>
+      <div class="hint">打勾後：從起點層一層層前行到頂層（沿路每層都會打），到頂層後回到起點層，算一圈；刷滿圈數就取消勾選，改去下面設定的地方原地狩獵。途中碰到避難、練等，先照那邊的走；目標被改走後沒有要自己走回來的（例如退一關避難沒開自動走回、手動改目標），10 分鐘後刷王會把目標改回來繼續。要停就取消勾選</div>
       <div class="row">地圖 <select data-field="bossLoopArea" data-area-select style="width:150px;flex:none;padding:2px;color:#fff;background:#2a2a30;border:1px solid #44444c;border-radius:5px"></select></div>
       <div class="row">從第 ${numberInput('bossLoopBottom', 'min="1"')} 層走到第 ${numberInput('bossLoopTop', 'min="1"')} 層</div>
       <div class="row">到頂層後再原地狩獵 ${numberInput('bossLoopTopHunts', 'min="0"')} 場才往回（0＝走到就回）</div>
@@ -12115,6 +12115,15 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
   // 刷王：只改移動目標，實際怎麼走、沿路補給休息都照原本的打怪流程。
   // 換方向只看「真的走到了」（位置），不看目標：避難把目標改掉時就停在避難的地方，不會被這裡改回去
   const BOSS_LOOP_STATE_KEY = 'aijijiBossLoop';
+  const BOSS_LOOP_RECLAIM_MINUTES = 10;
+
+  // 目標被改走後，還有誰會把它帶回原本的地方：稀有道具換點刷完會回去、躲玩家開了自動走回也會回去
+  function bossLoopReturnPending(settings) {
+    const detour = readRareDetour();
+    if (settings.rareDetourEnabled && detour.since && detour.detourTo === targetLabel(settings)) return true;
+    const saved = readJsonStorage(PLAYER_RETURN_KEY, null);
+    return Boolean(saved && saved.area && settings.playerEscapeEnabled && settings.playerReturnEnabled);
+  }
 
   function bossLoopArea(settings) {
     return configuredAreas(settings).find((area) => area.name === settings.bossLoopArea);
@@ -12158,7 +12167,10 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     const back = area ? bossLoopStart(settings, area) : { area: '', stage: 1 };
     const way = run.phase === 'up' ? `往上走到 ${settings.bossLoopArea} ${settings.bossLoopTop} 層` : `回 ${back.area} ${back.stage} 層`;
     const topHunts = run.phase === 'up' && settings.bossLoopTopHunts ? `（頂層已打 ${run.topDone}/${settings.bossLoopTopHunts}）` : '';
-    element.textContent = `刷王：第 ${run.laps + 1}/${settings.bossLoopRounds} 圈，${way}${topHunts}`;
+    const away = run.away && run.target
+      ? `（目標被改走，暫停中；改回 ${run.target.area} ${run.target.stage} 層或 ${BOSS_LOOP_RECLAIM_MINUTES} 分鐘後沒人帶回去就繼續）`
+      : '';
+    element.textContent = `刷王：第 ${run.laps + 1}/${settings.bossLoopRounds} 圈，${way}${topHunts}${away}`;
   }
 
   // 回傳 true＝改了目標，已排好下一次 tick（這一輪讀到的 settings 是改之前的）
@@ -12201,6 +12213,7 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
       const away = !settings.stageEnabled || settings.stageTargetArea !== run.target.area || Number(settings.stageTargetNumber) !== Number(run.target.stage);
       if (away !== Boolean(run.away)) {
         run.away = away;
+        if (away) run.awaySince = Date.now();
         writeBossLoopState(run);
         bossLoopLog(
           away
@@ -12208,7 +12221,12 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
             : `目標改回 ${run.target.area} ${run.target.stage} 層，繼續刷王`
         );
       }
-      if (away) return false;
+      // 沒人會帶回去就不能一直等：之前會停在被改走的地方原地狩獵到天荒地老
+      if (away) {
+        if (bossLoopReturnPending(settings) || Date.now() - (Number(run.awaySince) || 0) < BOSS_LOOP_RECLAIM_MINUTES * 60000) return false;
+        bossLoopLog(`目標被改走超過 ${BOSS_LOOP_RECLAIM_MINUTES} 分鐘，也沒有要自己走回來的避難或換點，改回 ${run.target.area} ${run.target.stage} 層繼續刷王`);
+        return retarget(run.target.area, run.target.stage, run);
+      }
     }
     if (run.phase === 'up' && bossLoopHere(area.name) === top) {
       if (run.topDone < settings.bossLoopTopHunts) return false;
