@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         愛吉吉
 // @namespace    local.auto-clicker
-// @version      6.55
+// @version      6.56
 // @description  原地狩獵，可輔助移動到目標關卡（含子區域與地形切換）；可鍛造；體力與血條低時輔助用道具補給；統計戰鬥傷害、治療、控制、擊殺
 // @match        https://myteam.swordgale.online/*
 // @grant        none
@@ -660,7 +660,10 @@
     forgeRecipeLimit: 0,
     // 抽卡：「獲得英雄」視窗加快速分解（條件符合才按得下去），物品頁快捷鍵替你按道具的「使用」
     quickRecycleEnabled: true,
-    quickRecycleRules: '',
+    // 勾選的稀有度、潛能（C,D,E,F 這樣存）；卡名空白＝全部卡
+    quickRecycleTiers: '',
+    quickRecyclePotentials: '',
+    quickRecycleNames: '',
     quickRecycleMaxLevel: 1,
     drawHotkey: 'D',
     drawRecycleHotkey: 'R',
@@ -938,10 +941,23 @@
     } catch {
       // 讀不到就用預設值
     }
-    // 6.54 自動抽卡的回收規則改成快速分解條件，其他自動抽卡設定拿掉了
-    if (saved && saved.autoDrawRecycle && !saved.quickRecycleRules) saved.quickRecycleRules = saved.autoDrawRecycle;
+    // 6.54／6.55 的文字規則改成勾選：第一條的「稀有度X以下」「潛能X以下」換成勾哪幾級（沒寫＝全勾），其他字當卡名
+    const oldRecycleRules = saved && (saved.quickRecycleRules || saved.autoDrawRecycle);
+    if (oldRecycleRules && saved.quickRecycleTiers === undefined && saved.quickRecyclePotentials === undefined) {
+      const grades = ['SSS', 'SS', 'S', 'A', 'B', 'C', 'D', 'E', 'F'];
+      const firstRule = String(oldRecycleRules).split(/[、,，;；\n]+/)[0].trim();
+      const pick = (label) => {
+        const match = firstRule.match(new RegExp(`(?:${label})\\s*(<=|≤|<)?\\s*(SSS|SS|S|[A-F])\\s*(以下)?`, 'i'));
+        if (!match) return grades;
+        const at = grades.indexOf(match[2].toUpperCase());
+        return match[1] || match[3] ? grades.slice(at) : [grades[at]];
+      };
+      saved.quickRecycleTiers = pick('稀有度|品質').join(',');
+      saved.quickRecyclePotentials = pick('潛能').join(',');
+      saved.quickRecycleNames = firstRule.split(/\s+/).filter((token) => token && !/^(潛能|稀有度|品質)/.test(token)).join('、');
+    }
     if (saved && saved.autoDrawRecycleMaxLevel && !saved.quickRecycleMaxLevel) saved.quickRecycleMaxLevel = saved.autoDrawRecycleMaxLevel;
-    if (saved) ['autoDrawItem', 'autoDrawCount', 'autoDrawRecycle', 'autoDrawMinSeconds', 'autoDrawMaxSeconds', 'autoDrawRecycleMaxLevel'].forEach((key) => delete saved[key]);
+    if (saved) ['autoDrawItem', 'autoDrawCount', 'autoDrawRecycle', 'autoDrawMinSeconds', 'autoDrawMaxSeconds', 'autoDrawRecycleMaxLevel', 'quickRecycleRules'].forEach((key) => delete saved[key]);
     // 舊版目標關卡是一段文字（例如「大草原 20」），拆成區域與第幾關
     if (saved && saved.stageTarget && !saved.stageTargetArea) {
       const match = String(saved.stageTarget).trim().match(/^(.*?)\s*(\d+)$/);
@@ -1894,8 +1910,12 @@
       <fieldset style="border:1px solid #44444c;border-radius:6px;padding:4px 8px;margin:0 0 8px">
         <legend>快速分解與快捷鍵抽卡</legend>
         <label class="row"><input data-field="quickRecycleEnabled" type="checkbox" style="flex:none;width:auto"> 在遊戲的「獲得英雄」視窗加「快速分解」按鈕</label>
-        <div class="row">條件<input data-field="quickRecycleRules" placeholder="稀有度C以下 潛能D以下、潛能F" style="flex:1;min-width:0"></div>
-        <div class="hint">符合條件的卡，「快速分解」才按得下去：按一下就替你按遊戲的「回收」和放生視窗的「確認」；不符合的灰掉，要分解就用遊戲自己的按鈕。寫法：用、分開多條，任一條符合就行；同一條用空白分開的要全部符合。可以寫卡名、稀有度X（或品質X）、潛能X，X 後面加「以下」＝這級或更差（SSS＞SS＞S＞A＞B＞C＞D＞E＞F）</div>
+        <div class="row" style="flex-wrap:wrap">稀有度 <span data-grade-box="quickRecycleTiers"></span></div>
+        <input type="hidden" data-field="quickRecycleTiers">
+        <div class="row" style="flex-wrap:wrap">潛能 <span data-grade-box="quickRecyclePotentials"></span></div>
+        <input type="hidden" data-field="quickRecyclePotentials">
+        <div class="row">只限卡名<input data-field="quickRecycleNames" placeholder="空白＝全部卡；多張用、分開" style="flex:1;min-width:0"></div>
+        <div class="hint">稀有度和潛能<b>都要勾到</b>才算符合，例：稀有度勾 C～F、潛能勾 S～F＝稀有度 C 以下、潛能 S 以下的卡都能快速分解。符合的卡「快速分解」才按得下去：按一下就替你按遊戲的「回收」和放生視窗的「確認」；不符合的灰掉，要分解就用遊戲自己的按鈕</div>
         <div class="row">抽卡快捷鍵<input data-field="drawHotkey" style="width:40px;flex:none">快速分解快捷鍵<input data-field="drawRecycleHotkey" style="width:40px;flex:none"></div>
         <div class="row">快捷鍵抽的道具<input data-field="drawHotkeyItem" placeholder="英雄券" style="flex:1;min-width:0"></div>
         <div class="hint">在遊戲物品頁按抽卡快捷鍵＝替你按那個道具的「使用」；上一張的「獲得英雄」視窗還開著時，先替你按「確定」關掉，再按一次才抽下一張。快速分解快捷鍵只在視窗開著、而且符合條件時有用。留空＝不用快捷鍵；在輸入框打字時不會觸發</div>
@@ -2638,6 +2658,7 @@
       else setFieldValue(input, settings[key]);
     });
     renderCardRules();
+    renderGradeChecks();
   }
 
   // 下拉選單的選項是之後才填的（例如區域表），先放一個同名選項，值才不會被丟掉
@@ -13504,6 +13525,7 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
               const data = parseJsonText(responseText);
               if (data && data.drawResult) {
                 quickRecycle.lastDraw = data.drawResult;
+                scheduleDrawDialogCheck();
                 recordDraw(itemUseMatch[1], data);
                 markMiningHeroesStale();
               }
@@ -15206,32 +15228,48 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
   const CARD_GRADE_ORDER = ['SSS', 'SS', 'S', 'A', 'B', 'C', 'D', 'E', 'F'];
   const quickRecycle = { lastDraw: null, busy: false };
 
-  // 每一條（、分開）裡的條件都符合才算；條件之間用空白分開。
-  // 潛能／稀有度（品質）後面可接 ≤ 或「以下」＝這個等級或更差
-  function parseRecycleRules(textValue) {
+  // 勾選存成「C,D,E,F」這樣的文字（隱藏欄位），面板照它畫勾選框
+  function gradeList(textValue) {
     return String(textValue || '')
-      .split(/[、,，;；\n]+/)
-      .map((rule) => rule.trim())
-      .filter(Boolean)
-      .map((rule) =>
-        rule.split(/\s+/).map((token) => {
-          const grade = token.match(/^(潛能|稀有度|品質)\s*(<=|≤|<)?\s*(SSS|SS|S|[A-F])\s*(以下)?$/i);
-          if (grade) return { kind: grade[1] === '潛能' ? 'potential' : 'tier', atMost: Boolean(grade[2] || grade[4]), value: grade[3].toUpperCase() };
-          return { kind: 'name', value: token };
-        })
-      );
+      .split(/[,，、\s]+/)
+      .map((grade) => grade.trim().toUpperCase())
+      .filter((grade) => CARD_GRADE_ORDER.includes(grade));
   }
 
-  function shouldRecycleCard(rules, hero) {
-    const rank = (value) => CARD_GRADE_ORDER.indexOf(String(value || '').toUpperCase());
-    return rules.some((rule) =>
-      rule.every((condition) => {
-        if (condition.kind === 'name') return condition.value === hero.name || condition.value === hero.type;
-        const own = rank(condition.kind === 'tier' ? hero.tier : hero.potential);
-        if (own < 0) return false;
-        return condition.atMost ? own >= rank(condition.value) : own === rank(condition.value);
-      })
+  function nameList(textValue) {
+    return String(textValue || '')
+      .split(/[,，、\s]+/)
+      .map((name) => name.trim())
+      .filter(Boolean);
+  }
+
+  // 稀有度、潛能兩邊都要勾到；卡名沒填＝全部卡
+  function quickRecycleReady(settings) {
+    return gradeList(settings.quickRecycleTiers).length > 0 && gradeList(settings.quickRecyclePotentials).length > 0;
+  }
+
+  function shouldRecycleCard(settings, hero) {
+    const names = nameList(settings.quickRecycleNames);
+    return (
+      gradeList(settings.quickRecycleTiers).includes(String(hero.tier || '').toUpperCase()) &&
+      gradeList(settings.quickRecyclePotentials).includes(String(hero.potential || '').toUpperCase()) &&
+      (!names.length || names.includes(hero.name) || names.includes(hero.type))
     );
+  }
+
+  function renderGradeChecks() {
+    panel.querySelectorAll('[data-grade-box]').forEach((box) => {
+      const field = box.dataset.gradeBox;
+      const checked = gradeList(panel.querySelector(`[data-field="${field}"]`).value);
+      box.innerHTML = CARD_GRADE_ORDER.map(
+        (grade) => `<label style="display:inline-flex;align-items:center;gap:2px;margin-right:6px"><input type="checkbox" data-grade-group="${field}" data-grade="${grade}" style="width:auto"${checked.includes(grade) ? ' checked' : ''}>${grade}</label>`
+      ).join('');
+    });
+  }
+
+  function updateGradeFromChecks(field) {
+    const checked = [...panel.querySelectorAll(`[data-grade-group="${field}"]`)].filter((box) => box.checked).map((box) => box.dataset.grade);
+    panel.querySelector(`[data-field="${field}"]`).value = checked.join(',');
   }
 
   function cardText(hero) {
@@ -15247,8 +15285,9 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     return [...document.querySelectorAll('[role="dialog"], [role="alertdialog"]')].filter((dialog) => !panel.contains(dialog));
   }
 
+  // 標題一般是 h2；找不到標題元素就看整個視窗的開頭文字（標題排在最前面）
   function gameDialog(titlePattern) {
-    return gameDialogs().find((dialog) => titlePattern.test(((dialog.querySelector('h2') || {}).textContent || '').trim()));
+    return gameDialogs().find((dialog) => titlePattern.test((dialog.querySelector('h2, h1, h3, [id*="title"]') || dialog).textContent.trim()));
   }
 
   function buttonByText(root, label) {
@@ -15283,10 +15322,14 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     });
   }
 
-  // 視窗顯示的名稱對得上剛抽到的才用；對不上（例如抽完重新整理過）就不給快速分解
+  // 視窗顯示的名稱、稀有度、潛能都對得上剛抽到的才用：連抽到同一種卡時，名稱一樣但潛能不同，只比名稱會拿上一張的資料。
+  // 對不上（例如抽完重新整理過、回應還沒處理完）就不給快速分解
   function drawDialogHero(dialog) {
     const hero = quickRecycle.lastDraw;
-    return hero && dialog.textContent.includes(hero.name) ? hero : null;
+    if (!hero) return null;
+    const shown = dialog.textContent.replace(/\s+/g, '');
+    const matches = (label, value) => !value || shown.includes(`${label}${value}`);
+    return shown.includes(String(hero.name).replace(/\s+/g, '')) && matches('稀有度：', hero.tier) && matches('潛能評價：', hero.potential) ? hero : null;
   }
 
   function decorateDrawDialog() {
@@ -15294,12 +15337,20 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     const dialog = gameDialog(/^獲得英雄/);
     if (!dialog || !settings.quickRecycleEnabled) return;
     const recycleButton = buttonByText(dialog, '回收');
-    if (!recycleButton) return;
+    if (!recycleButton) {
+      quickRecycleStatus('看到「獲得英雄」視窗，但裡面找不到「回收」按鈕（遊戲改版？）');
+      return;
+    }
     const hero = drawDialogHero(dialog);
-    const allowed = Boolean(hero && shouldRecycleCard(parseRecycleRules(settings.quickRecycleRules), hero));
+    const allowed = Boolean(hero && shouldRecycleCard(settings, hero));
     let quick = dialog.querySelector('[data-quick-recycle]');
-    const key = `${hero ? hero.id : ''}|${allowed}|${settings.quickRecycleRules}`;
+    const key = `${hero ? hero.id : ''}|${allowed}|${settings.quickRecycleTiers}|${settings.quickRecyclePotentials}|${settings.quickRecycleNames}`;
     if (quick && quick.dataset.key === key) return;
+    quickRecycleStatus(
+      !hero
+        ? '看到「獲得英雄」視窗，但對不到這張卡的資料'
+        : `剛抽到 ${cardText(hero)}：${allowed ? '可以快速分解' : !quickRecycleReady(settings) ? '稀有度、潛能還沒勾' : '不在快速分解條件裡'}`
+    );
     if (!quick) {
       quick = document.createElement('button');
       quick.type = 'button';
@@ -15324,10 +15375,19 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
         : `稀有度 ${hero.tier || '?'}、潛能 ${hero.potential || '?'} 不在快速分解條件裡`;
   }
 
+  // 抽卡的回應處理完才知道是哪張卡；視窗可能比這更早出現，所以拿到資料後再補一次
+  function scheduleDrawDialogCheck() {
+    if (drawDialogPending || tabShutDown || !isItemsPage()) return;
+    drawDialogPending = setTimeout(() => {
+      drawDialogPending = null;
+      perfTimed('監看：抽卡視窗', decorateDrawDialog);
+    }, 150);
+  }
+
   async function runQuickRecycle(dialog) {
     const settings = readSettingsFromPanel();
     const hero = drawDialogHero(dialog);
-    if (quickRecycle.busy || !hero || !shouldRecycleCard(parseRecycleRules(settings.quickRecycleRules), hero)) return;
+    if (quickRecycle.busy || !hero || !shouldRecycleCard(settings, hero)) return;
     const recycleButton = buttonByText(dialog, '回收');
     if (!recycleButton) return;
     quickRecycle.busy = true;
@@ -15389,20 +15449,13 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
 
   // 「獲得英雄」視窗是 React 動態掛上去的，有出現就補上快速分解；只看物品頁，畫面一直動時合併成一次
   let drawDialogPending = null;
-  new MutationObserver(() => {
-    if (drawDialogPending || tabShutDown || !isItemsPage()) return;
-    drawDialogPending = setTimeout(() => {
-      drawDialogPending = null;
-      perfTimed('監看：抽卡視窗', decorateDrawDialog);
-    }, 150);
-  }).observe(document.documentElement, { subtree: true, childList: true });
+  new MutationObserver(scheduleDrawDialogCheck).observe(document.documentElement, { subtree: true, childList: true });
 
   // 一鍵分解：照同一組條件挑英雄列表裡的卡。只挑閒置、不在隊伍、沒穿裝備、等級不超過上限的，免得分解到在用的
   async function recycleMatchingHeroes() {
     const settings = readSettingsFromPanel();
-    const rules = parseRecycleRules(settings.quickRecycleRules);
-    if (!rules.length) {
-      quickRecycleStatus('先填快速分解條件');
+    if (!quickRecycleReady(settings)) {
+      quickRecycleStatus('先勾快速分解的稀有度和潛能');
       return;
     }
     const maxLevel = Math.max(1, Number(settings.quickRecycleMaxLevel) || 1);
@@ -15410,7 +15463,7 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     const heroes = (await requestGameApi(HEROES_API)).heroes || [];
     const wearing = (hero) => ['equipments', 'equipped'].some((field) => Array.isArray(hero[field]) && hero[field].length);
     const targets = heroes.filter(
-      (hero) => shouldRecycleCard(rules, hero) && Number(hero.actionState) === 0 && !hero.selected && !wearing(hero) && (Number(hero.lv) || 1) <= maxLevel
+      (hero) => shouldRecycleCard(settings, hero) && Number(hero.actionState) === 0 && !hero.selected && !wearing(hero) && (Number(hero.lv) || 1) <= maxLevel
     );
     if (!targets.length) {
       quickRecycleStatus(`沒有符合條件的英雄（只挑閒置、不在隊伍、沒穿裝備、Lv ${maxLevel} 以下）`);
@@ -27175,6 +27228,7 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     if (['lowProfileEnabled', 'lowProfileStyle', 'lowProfileCasualMinutes', 'lowProfileSeriousHours', 'lowProfileOffHours', 'lowProfileOffHoursForge'].includes(event.target.dataset.field)) resetLowProfileRhythm();
     if (event.target.dataset.trainChoice) updateTrainFromChoices();
     if (event.target.dataset.cardRule) updateCardRulesFromRows();
+    if (event.target.dataset.gradeGroup) updateGradeFromChecks(event.target.dataset.gradeGroup);
     if (event.target.dataset.field === 'trainEnabled') renderTrainStatus();
     if (event.target.dataset.field === 'bossLoopEnabled') {
       // 取消勾選＝不刷了，下次勾從第 1 圈重算；目標留在現在的地方
