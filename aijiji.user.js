@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         愛吉吉
 // @namespace    local.auto-clicker
-// @version      6.61
+// @version      6.62
 // @description  原地狩獵，可輔助移動到目標關卡（含子區域與地形切換）；可鍛造；體力與血條低時輔助用道具補給；統計戰鬥傷害、治療、控制、擊殺
 // @match        https://myteam.swordgale.online/*
 // @grant        none
@@ -1556,9 +1556,9 @@
       <div class="hint">冷卻結束後等多久、偶爾分心，用「主流程 → 經驗加倍模式」那組秒數；打怪不加低調模式的延遲和休息（含睡覺時段）、小號也不放慢。刷完圈數（或取消來回刷王）就回到平常速度，不會 1 小時自動取消。只影響這個帳號</div>
       <hr style="border:none;border-top:1px solid #44444c;margin:10px 0">
       <label class="row"><input data-field="exploreEnabled" type="checkbox" style="flex:none;width:auto"> <b>探索地圖</b>（找特殊分岔；要開「用 API 打怪」，打怪執行中才會動）</label>
-      <div class="row">地圖<input data-field="exploreAreas" placeholder="沼澤地、岩洞 38、黑暗山洞" style="flex:1;min-width:0"></div>
+      <div class="row">地圖<input data-field="exploreAreas" placeholder="沼澤地 到底、岩洞 38" style="flex:1;min-width:0"></div>
       <label class="row"><input data-field="exploreStopOnNew" type="checkbox" style="flex:none;width:auto"> 看到新地圖就停在那層、跳提醒</label>
-      <div class="hint">照填的順序一張張從頭往上走（沿路每層都打，跟刷王一樣會補給、休息、避難），每層記下遊戲給的分岔；開始時還沒看過的地圖名稱標「（新）」。地圖名稱後面接數字＝走到那層就好；沒接數字＝走到遊戲說不能再前行，在那層多打 2 場確定到底。全部走完回到原本的目標。要找跟某張卡有關的路，先把那張卡編進隊伍再勾。走的時候目標層數會顯示 999，是「一直往上」的意思。不能跟來回刷王同時開</div>
+      <div class="hint">照填的順序一張張從頭往上走（沿路每層都打，跟刷王一樣會補給、休息、避難），每層記下遊戲給的分岔；開始時還沒看過的地圖名稱標「（新）」。地圖名稱後面接數字＝走到那層就好；不知道有幾層就寫「到底」或不接數字（例如「沼澤地 到底」）＝走到遊戲說不能再前行，在那層多打 2 場確定到底。全部走完回到原本的目標。要找跟某張卡有關的路，先把那張卡編進隊伍再勾。走的時候目標層數會顯示 999，是「一直往上」的意思。不能跟來回刷王同時開</div>
       <div data-role="explore-status" class="hint"></div>
     </div>
 
@@ -12606,7 +12606,8 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
       .map((part) => part.trim())
       .filter(Boolean)
       .map((part) => {
-        const match = part.match(/^(.*?)\s*(\d+)?\s*(?:層|關)?$/);
+        // 「黑暗山洞 到底」跟只寫「黑暗山洞」一樣：走到不能再前行
+        const match = part.replace(/\s*(?:走到底|到底)$/, '').match(/^(.*?)\s*(\d+)?\s*(?:層|關)?$/);
         return { name: match[1].trim(), top: Number(match[2]) || 0 };
       })
       .filter((area) => area.name);
