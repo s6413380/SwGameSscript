@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         愛吉吉
 // @namespace    local.auto-clicker
-// @version      6.57
+// @version      6.58
 // @description  原地狩獵，可輔助移動到目標關卡（含子區域與地形切換）；可鍛造；體力與血條低時輔助用道具補給；統計戰鬥傷害、治療、控制、擊殺
 // @match        https://myteam.swordgale.online/*
 // @grant        none
@@ -1643,7 +1643,8 @@
       <label class="row"><input data-field="skillDexEnabled" type="checkbox" style="flex:none;width:auto"> 記技能圖鑑（跟上面的戰鬥統計分開，只要圖鑑就只勾這個）</label>
       <details data-role="skill-dex-box" style="margin-top:6px"><summary><b>📖 技能圖鑑</b>（每個角色出過的招、每招做了什麼）</summary>
         <div data-role="skill-dex"></div>
-        <div class="row"><button data-action="reset-skill-dex">清空技能圖鑑</button></div>
+        <div class="row"><button data-action="skill-dex-export" title="整本圖鑑存成檔案，傳給朋友用「匯入」打開">匯出圖鑑檔</button><button data-action="skill-dex-import" title="打開朋友傳來的圖鑑檔">匯入</button><input data-role="skill-dex-import" type="file" accept=".json,application/json" style="display:none"><button data-action="reset-skill-dex">清空技能圖鑑</button></div>
+        <div class="hint">分享：角色旁邊的「分享」把那個角色的招式整理成文字複製起來，可以直接貼到聊天室；「匯出圖鑑檔」整本存成檔案，朋友按「匯入」就看得到（同名角色會問要不要取代）。每招底下的「最近 N 場戰報」留最近 5 場有放這招的那幾行，「看整場」把整場戰報打開、這招的行標黃色</div>
         <div class="hint">次數＝這招一共放了幾次；「平均每場」＝總次數 ÷ 場數（0.3＝大約每 10 場放 3 次，可能是同一場放好幾次）；「N/M 場有放」＝M 場裡有幾場至少放過一次（這欄從 v5.57 開始記）。效果括號是「出這招時有這個效果」的比例，◯＝人名、N＝數字。滑鼠移到那一列看一次完整的戰報範例</div>
       </details>
       <div class="hint">控制＝讓敵人陷入異常（燒傷、害怕降攻…）的次數；擊殺＝補最後一刀的人；爆擊＝命中要害的比例；回血／回體＝恢復生命值／體力的量，算在施放的人身上</div>
@@ -9796,6 +9797,8 @@
   // 打完順便回血（吸取了 223 點生命值）算上一招的效果
   const SKILL_DEX_DRAIN_PATTERN = /^(?:吸取|吸收|恢復)了/;
   let skillDex = loadSkillDex();
+  // 重畫時保留展開的角色和「最近戰報」
+  let skillDexOpen = new Set();
 
   // 載入時 readJsonStorage 用到的常數還沒定義，跟戰鬥統計一樣直接讀
   function loadSkillDex() {
@@ -9937,6 +9940,15 @@
     return result;
   }
 
+  // 每招留最近幾場放這招的那幾行；整場戰報另外放一個共用的池子，被引用到的才留，免得同一場存很多份
+  const SKILL_DEX_RECENT_LIMIT = 5;
+  const SKILL_DEX_RECENT_LINES = 15;
+  const SKILL_DEX_REPORT_LIMIT = 60;
+
+  function reportLineText(lines, indented, index) {
+    return `${indented && indented[index] ? '　' : ''}${lines[index]}`;
+  }
+
   function recordSkillDex(report, input = null, splitOnce = null) {
     if (!report || !Array.isArray(report.messages)) return false;
     const id = report.id === undefined ? null : String(report.id);
@@ -9953,7 +9965,10 @@
       hero.battles++;
       hero.trackedBattles = (hero.trackedBattles || 0) + 1;
     });
-    const castThisBattle = new Set();
+    const at = Date.parse(report.time) || Date.now();
+    const reportKey = id !== null ? id : `t${at}`;
+    // 這場每招放了哪幾行、打了多少：{ 'actor\nskill': { indices: Set, damage } }
+    const thisBattle = new Map();
     uses.forEach((use) => {
       const effects = skillUseEffects(use, otherNames, damaged);
       const hero = skillDex.heroes[use.actor];
@@ -9961,21 +9976,45 @@
         hero.skills[use.skill] ||
         (hero.skills[use.skill] = { casts: 0, damage: 0, hits: 0, crits: 0, kills: 0, maxDamage: 0, hpHeal: 0, spHeal: 0, effects: {}, sample: [] });
       entry.casts++;
+      const key = `${use.actor}\n${use.skill}`;
       // 舊資料沒有這欄，從開始記的那場起算（trackedBattles 也是同時開始數）
-      if (!castThisBattle.has(`${use.actor}\n${use.skill}`)) {
-        castThisBattle.add(`${use.actor}\n${use.skill}`);
+      if (!thisBattle.has(key)) {
+        thisBattle.set(key, { entry, indices: new Set(), damage: 0, casts: 0 });
         entry.castBattles = (entry.castBattles || 0) + 1;
       }
+      const battle = thisBattle.get(key);
+      battle.casts++;
+      battle.damage += effects.damage;
+      use.entries.forEach(({ index }) => battle.indices.add(index));
       ['damage', 'hits', 'crits', 'kills', 'hpHeal', 'spHeal'].forEach((field) => (entry[field] += effects[field]));
       entry.maxDamage = Math.max(entry.maxDamage, effects.damage);
       effects.tags.forEach((tag) => {
         if (tag in entry.effects || Object.keys(entry.effects).length < SKILL_DEX_EFFECT_LIMIT) entry.effects[tag] = (entry.effects[tag] || 0) + 1;
       });
       // 範例留行數最多的那次，看得出這招完整會做什麼
-      if (use.entries.length >= entry.sample.length) entry.sample = use.entries.slice(0, 8).map(({ line, index }) => `${indented && indented[index] ? '　' : ''}${line}`);
+      if (use.entries.length >= entry.sample.length) entry.sample = use.entries.slice(0, 8).map(({ index }) => reportLineText(lines, indented, index));
     });
+    thisBattle.forEach(({ entry, indices, damage, casts }) => {
+      const marked = [...indices].sort((first, second) => first - second);
+      const recent = { report: reportKey, at, casts, damage, marks: marked, lines: marked.slice(0, SKILL_DEX_RECENT_LINES).map((index) => reportLineText(lines, indented, index)) };
+      entry.recent = [recent, ...(entry.recent || []).filter((old) => old.report !== reportKey)].slice(0, SKILL_DEX_RECENT_LIMIT);
+    });
+    if (thisBattle.size) {
+      const reports = (skillDex.reports || []).filter((old) => old.id !== reportKey);
+      skillDex.reports = [{ id: reportKey, at, lines: lines.map((line, index) => reportLineText(lines, indented, index)) }, ...reports];
+      pruneSkillDexReports();
+    }
     if (id !== null) skillDex.seen = [id, ...skillDex.seen].slice(0, SKILL_DEX_SEEN_LIMIT);
     return true;
+  }
+
+  // 整場戰報只留還有招式引用的，再限制總數（新的在前）
+  function pruneSkillDexReports() {
+    const used = new Set();
+    Object.values(skillDex.heroes).forEach((hero) =>
+      Object.values(hero.skills).forEach((entry) => (entry.recent || []).forEach((recent) => used.add(recent.report)))
+    );
+    skillDex.reports = (skillDex.reports || []).filter((report) => used.has(report.id)).slice(0, SKILL_DEX_REPORT_LIMIT);
   }
 
   // 剛裝好時用遊戲自己存的最近 5 場先建一點資料
@@ -9993,6 +10032,29 @@
     if (added) saveSkillDex();
   }
 
+  function skillDexTimeText(at) {
+    return new Date(at).toLocaleString('zh-TW', { hour12: false, month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+  }
+
+  function skillDexRecentHtml(name, skill, entry) {
+    const recent = entry.recent || [];
+    if (!recent.length) return '';
+    const battles = recent
+      .map((battle, order) => {
+        const hasFull = (skillDex.reports || []).some((report) => report.id === battle.report);
+        const buttons = [
+          `<button data-action="skill-dex-copy-recent" data-name="${escapeHtml(name)}" data-skill="${escapeHtml(skill)}" data-order="${order}" style="padding:0 6px;font-size:11px">複製</button>`,
+          hasFull ? `<button data-action="skill-dex-full-report" data-name="${escapeHtml(name)}" data-skill="${escapeHtml(skill)}" data-order="${order}" style="padding:0 6px;font-size:11px" title="這招的那幾行會標黃色">看整場</button>` : '',
+        ].join('');
+        const summary = [`${battle.casts} 次`, battle.damage ? `傷害 ${formatAmount(battle.damage)}` : ''].filter(Boolean).join('・');
+        return `<div data-skill-dex-battle style="margin-top:4px;border-top:1px solid #44444c;padding-top:3px"><b>${escapeHtml(skillDexTimeText(battle.at))}</b> <span style="color:${SKILL_DEX_DIM}">${escapeHtml(summary)}</span> ${buttons}
+          <div style="white-space:pre-wrap;font-size:11px">${escapeHtml(battle.lines.join('\n'))}${battle.marks && battle.marks.length > battle.lines.length ? `\n…還有 ${battle.marks.length - battle.lines.length} 行` : ''}</div><div data-role="skill-dex-full"></div></div>`;
+      })
+      .join('');
+    const key = `recent:${name}|${skill}`;
+    return `<details data-skill-dex-open="${escapeHtml(key)}" style="margin-top:3px"${skillDexOpen.has(key) ? ' open' : ''}><summary>最近 ${recent.length} 場戰報</summary>${battles}</details>`;
+  }
+
   function renderSkillDex() {
     skillDexRenderPending = false;
     const container = panel.querySelector('[data-role="skill-dex"]');
@@ -10002,7 +10064,7 @@
       container.innerHTML = '<div class="hint">還沒有資料：打幾場（要勾「記技能圖鑑」）就會出現</div>';
       return;
     }
-    const open = new Set(Array.from(container.querySelectorAll('details[open]')).map((details) => details.dataset.skillDexHero));
+    if (container.querySelector('details')) skillDexOpen = new Set(Array.from(container.querySelectorAll('details[open]')).map((details) => details.dataset.skillDexOpen));
     container.innerHTML = heroes
       .sort(([first], [second]) => first.localeCompare(second, 'zh-Hant'))
       .map(([name, hero]) => {
@@ -10013,30 +10075,143 @@
               .sort(([, first], [, second]) => second - first)
               .slice(0, 6)
               .map(([tag, count]) => `${escapeHtml(tag)}<span style="color:${SKILL_DEX_DIM}">（${percentText(count, entry.casts)}）</span>`);
-            const numbers = [
-              entry.damage
-                ? `傷害 平均 ${formatAmount(entry.damage / entry.casts)}・最高 ${formatAmount(entry.maxDamage)}${entry.hits > entry.casts ? `・每次 ${(entry.hits / entry.casts).toFixed(1)} 擊` : ''}${entry.crits ? `・爆擊 ${percentText(entry.crits, entry.hits)}` : ''}`
-                : '',
-              entry.hpHeal ? `回血 平均 ${formatAmount(entry.hpHeal / entry.casts)}` : '',
-              entry.spHeal ? `回體 平均 ${formatAmount(entry.spHeal / entry.casts)}` : '',
-            ].filter(Boolean);
+            const numbers = skillDexNumbers(entry);
             const perBattle = entry.casts / Math.max(1, hero.battles);
             const appeared = hero.trackedBattles && entry.castBattles
               ? `<br><span style="color:${SKILL_DEX_DIM}" title="開始記這欄之後的 ${hero.trackedBattles} 場裡，有幾場放過這招">${entry.castBattles}/${hero.trackedBattles} 場有放（${percentText(entry.castBattles, hero.trackedBattles)}）</span>`
               : '';
             return `<tr title="${escapeHtml(entry.sample.join('\n'))}"><td><b>${escapeHtml(skill)}</b><br><button data-action="skill-dex-delete-skill" data-name="${escapeHtml(name)}" data-skill="${escapeHtml(skill)}" style="padding:0 6px;font-size:11px" title="刪掉這一招（例如狀態、事件被誤記成招式）">刪除</button></td><td style="white-space:nowrap">${entry.casts} 次<br><span style="color:${SKILL_DEX_DIM}" title="總次數 ÷ ${hero.battles} 場">平均每場 ${perBattle < 1 ? perBattle.toFixed(2) : perBattle.toFixed(1)} 次</span>${appeared}</td>
-              <td>${[...numbers.map(escapeHtml), ...effects].join('<br>') || `<span style="color:${SKILL_DEX_DIM}">沒看到效果</span>`}</td></tr>`;
+              <td>${[...numbers.map(escapeHtml), ...effects].join('<br>') || `<span style="color:${SKILL_DEX_DIM}">沒看到效果</span>`}${skillDexRecentHtml(name, skill, entry)}</td></tr>`;
           })
           .join('');
-        return `<details data-skill-dex-hero="${escapeHtml(name)}" ${open.has(name) ? 'open' : ''}><summary><b>${escapeHtml(name)}</b>（${Object.keys(hero.skills).length} 招，${hero.battles} 場）<button data-action="skill-dex-delete" data-name="${escapeHtml(name)}" style="margin-left:6px;padding:0 6px" title="刪掉這一筆（例如召喚物、幸運事件被誤記成角色）">刪除</button></summary>
+        const imported = hero.importedAt ? `<span style="color:${SKILL_DEX_DIM}" title="從別人分享的圖鑑檔匯入">（匯入 ${escapeHtml(new Date(hero.importedAt).toLocaleDateString('zh-TW'))}）</span>` : '';
+        const key = `hero:${name}`;
+        return `<details data-skill-dex-open="${escapeHtml(key)}" ${skillDexOpen.has(key) ? 'open' : ''}><summary><b>${escapeHtml(name)}</b>（${Object.keys(hero.skills).length} 招，${hero.battles} 場）${imported}<button data-action="skill-dex-share" data-name="${escapeHtml(name)}" style="margin-left:6px;padding:0 6px" title="把這個角色的招式整理成文字，複製起來貼給朋友">分享</button><button data-action="skill-dex-delete" data-name="${escapeHtml(name)}" style="margin-left:6px;padding:0 6px" title="刪掉這一筆（例如召喚物、幸運事件被誤記成角色）">刪除</button></summary>
           <table class="combat"><tr><th>技能</th><th>次數</th><th>效果</th></tr>${rows}</table></details>`;
       })
       .join('');
   }
 
+  function skillDexNumbers(entry) {
+    return [
+      entry.damage
+        ? `傷害 平均 ${formatAmount(entry.damage / entry.casts)}・最高 ${formatAmount(entry.maxDamage)}${entry.hits > entry.casts ? `・每次 ${(entry.hits / entry.casts).toFixed(1)} 擊` : ''}${entry.crits ? `・爆擊 ${percentText(entry.crits, entry.hits)}` : ''}`
+        : '',
+      entry.hpHeal ? `回血 平均 ${formatAmount(entry.hpHeal / entry.casts)}` : '',
+      entry.spHeal ? `回體 平均 ${formatAmount(entry.spHeal / entry.casts)}` : '',
+    ].filter(Boolean);
+  }
+
+  function skillDexRecent(name, skill, order) {
+    const entry = skillDex.heroes[name] && skillDex.heroes[name].skills[skill];
+    return entry && entry.recent ? entry.recent[Number(order)] : null;
+  }
+
+  // 整場戰報按了才畫，再按一次收起來；這招的那幾行標黃
+  function toggleSkillDexFullReport(button) {
+    const holder = button.closest('[data-skill-dex-battle]').querySelector('[data-role="skill-dex-full"]');
+    if (holder.innerHTML) {
+      holder.innerHTML = '';
+      button.textContent = '看整場';
+      return;
+    }
+    const battle = skillDexRecent(button.dataset.name, button.dataset.skill, button.dataset.order);
+    const report = battle && (skillDex.reports || []).find((saved) => saved.id === battle.report);
+    if (!report) {
+      setStatus('這場的整份戰報已經被新的擠掉了，只剩這招的那幾行');
+      return;
+    }
+    const marks = new Set(battle.marks || []);
+    holder.innerHTML = `<div style="white-space:pre-wrap;font-size:11px;margin-top:3px;padding:3px;border:1px solid #44444c;border-radius:4px;max-height:300px;overflow:auto">${report.lines
+      .map((line, index) => (marks.has(index) ? `<span style="color:#fbbf24">${escapeHtml(line)}</span>` : `<span style="color:${SKILL_DEX_DIM}">${escapeHtml(line)}</span>`))
+      .join('\n')}</div>`;
+    button.textContent = '收起整場';
+  }
+
+  async function copySkillDexText(text, label) {
+    try {
+      await navigator.clipboard.writeText(text);
+      setStatus(`已複製${label}，可以貼給朋友`);
+    } catch {
+      window.prompt(`無法直接複製，請按 Ctrl+C 複製${label}`, text);
+    }
+  }
+
+  function copySkillDexRecent(name, skill, order) {
+    const battle = skillDexRecent(name, skill, order);
+    if (!battle) return;
+    const report = (skillDex.reports || []).find((saved) => saved.id === battle.report);
+    const body = report ? report.lines.join('\n') : battle.lines.join('\n');
+    copySkillDexText(`【${name}・${skill}】${skillDexTimeText(battle.at)}（放了 ${battle.casts} 次${battle.damage ? `，傷害 ${formatAmount(battle.damage)}` : ''}）\n${body}`, `「${skill}」那場戰報`);
+  }
+
+  // 貼到聊天室用的文字：每招一段，附最近一場放這招的那幾行
+  function skillDexShareText(name) {
+    const hero = skillDex.heroes[name];
+    if (!hero) return '';
+    const skills = Object.entries(hero.skills)
+      .sort(([, first], [, second]) => second.casts - first.casts)
+      .map(([skill, entry]) => {
+        const perBattle = entry.casts / Math.max(1, hero.battles);
+        const effects = Object.entries(entry.effects)
+          .sort(([, first], [, second]) => second - first)
+          .slice(0, 6)
+          .map(([tag, count]) => `${tag}（${percentText(count, entry.casts)}）`);
+        const latest = (entry.recent || [])[0];
+        return [
+          `■ ${skill}：${entry.casts} 次，平均每場 ${perBattle < 1 ? perBattle.toFixed(2) : perBattle.toFixed(1)} 次${hero.trackedBattles && entry.castBattles ? `，${entry.castBattles}/${hero.trackedBattles} 場有放` : ''}`,
+          ...skillDexNumbers(entry).map((line) => `　${line}`),
+          effects.length ? `　效果：${effects.join('、')}` : '',
+          latest ? `　最近一場（${skillDexTimeText(latest.at)}）：\n${latest.lines.map((line) => `　　${line.trim()}`).join('\n')}` : '',
+        ]
+          .filter(Boolean)
+          .join('\n');
+      });
+    return [`【愛吉吉技能圖鑑】${name}（記了 ${hero.battles} 場）`, ...skills, '◯＝人名、N＝數字'].join('\n');
+  }
+
+  function exportSkillDexFile() {
+    const heroes = Object.fromEntries(Object.entries(skillDex.heroes).filter(([, hero]) => Object.keys(hero.skills).length));
+    const data = { app: 'aijiji-skill-dex', exportedAt: new Date().toISOString(), heroes, reports: skillDex.reports || [] };
+    const blob = new Blob([JSON.stringify(data)], { type: 'application/json' });
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(blob);
+    link.download = `aijiji-skill-dex-${new Date().toISOString().slice(0, 10)}.json`;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+    setStatus(`已匯出技能圖鑑（${Object.keys(heroes).length} 個角色），檔案可以傳給朋友匯入`);
+  }
+
+  // 同一個角色的兩份統計可能數到同幾場，合起來會重複算，所以同名只能整筆取代或跳過
+  function importSkillDexText(text) {
+    const data = parseJsonText(text);
+    if (!data || data.app !== 'aijiji-skill-dex' || !data.heroes || typeof data.heroes !== 'object') {
+      setStatus('這不是技能圖鑑的匯出檔');
+      return;
+    }
+    const incoming = Object.entries(data.heroes).filter(([, hero]) => hero && hero.skills && typeof hero.skills === 'object');
+    const clashes = incoming.filter(([name]) => skillDex.heroes[name] && Object.keys(skillDex.heroes[name].skills).length).map(([name]) => name);
+    const replace = clashes.length > 0 && window.confirm(`這 ${clashes.length} 個角色你已經有了：${clashes.join('、')}\n\n要用匯入的取代嗎？\n確定＝取代；取消＝這幾個保留自己的，只加新的角色`);
+    const importedAt = Date.parse(data.exportedAt) || Date.now();
+    let added = 0;
+    incoming.forEach(([name, hero]) => {
+      if (clashes.includes(name) && !replace) return;
+      skillDex.heroes[name] = { ...hero, importedAt };
+      added++;
+    });
+    const known = new Set((skillDex.reports || []).map((report) => report.id));
+    const reports = (Array.isArray(data.reports) ? data.reports : []).filter((report) => report && report.id !== undefined && Array.isArray(report.lines) && !known.has(report.id));
+    skillDex.reports = [...(skillDex.reports || []), ...reports].sort((first, second) => (second.at || 0) - (first.at || 0));
+    pruneSkillDexReports();
+    saveSkillDex();
+    renderSkillDex();
+    setStatus(`已匯入技能圖鑑：${added} 個角色${clashes.length && !replace ? `（同名的 ${clashes.length} 個保留自己的）` : ''}`);
+  }
+
   function deleteSkillDexHero(name) {
     if (!skillDex.heroes[name] || !window.confirm(`要從技能圖鑑刪掉「${name}」嗎？`)) return;
     delete skillDex.heroes[name];
+    pruneSkillDexReports();
     saveSkillDex();
     renderSkillDex();
   }
@@ -10045,13 +10220,14 @@
     const hero = skillDex.heroes[name];
     if (!hero || !hero.skills[skill] || !window.confirm(`要從「${name}」的技能圖鑑刪掉「${skill}」嗎？`)) return;
     delete hero.skills[skill];
+    pruneSkillDexReports();
     saveSkillDex();
     renderSkillDex();
   }
 
   function resetSkillDex() {
     if (!window.confirm('要清空技能圖鑑嗎？')) return;
-    skillDex = { since: Date.now(), heroes: {}, seen: skillDex.seen };
+    skillDex = { since: Date.now(), heroes: {}, seen: skillDex.seen, reports: [] };
     saveSkillDex();
     renderSkillDex();
   }
@@ -13146,6 +13322,17 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
       deleteSkillDexHero(event.target.dataset.name);
     } else if (action === 'skill-dex-delete-skill') {
       deleteSkillDexSkill(event.target.dataset.name, event.target.dataset.skill);
+    } else if (action === 'skill-dex-share') {
+      event.preventDefault();
+      copySkillDexText(skillDexShareText(event.target.dataset.name), `「${event.target.dataset.name}」的招式`);
+    } else if (action === 'skill-dex-export') {
+      exportSkillDexFile();
+    } else if (action === 'skill-dex-import') {
+      panel.querySelector('[data-role="skill-dex-import"]').click();
+    } else if (action === 'skill-dex-full-report') {
+      toggleSkillDexFullReport(event.target);
+    } else if (action === 'skill-dex-copy-recent') {
+      copySkillDexRecent(event.target.dataset.name, event.target.dataset.skill, event.target.dataset.order);
     } else if (action === 'copy-last-report') {
       copyCombatText(combatStats.lastReport, '上一場戰報');
     } else if (action === 'copy-anomalies') {
@@ -27143,6 +27330,11 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
   });
   panel.querySelector('[data-role="alloy-test-filter"]').addEventListener('input', () => renderAlloyMaterialPicks(loadAlloyTest()));
   panel.querySelector('[data-role="alloy-show-all"]').addEventListener('change', () => renderAlloyMaterialPicks(loadAlloyTest()));
+  panel.querySelector('[data-role="skill-dex-import"]').addEventListener('change', (event) => {
+    const [selected] = event.target.files;
+    event.target.value = '';
+    if (selected) selected.text().then(importSkillDexText);
+  });
   panel.querySelector('[data-role="alloy-test-import"]').addEventListener('change', (event) => {
     const [selected] = event.target.files;
     event.target.value = '';
