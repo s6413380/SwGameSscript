@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         愛吉吉
 // @namespace    local.auto-clicker
-// @version      6.65
+// @version      6.66
 // @description  原地狩獵，可輔助移動到目標關卡（含子區域與地形切換）；可鍛造；體力與血條低時輔助用道具補給；統計戰鬥傷害、治療、控制、擊殺
 // @match        https://myteam.swordgale.online/*
 // @grant        none
@@ -23078,9 +23078,50 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
 
   function noticeReportDetail(id, data) {
     if (!data || !data.report) return;
-    noticeReportPlayers(data);
     pageReport.detail[id] = data.report;
+    try {
+      noticeReportPlayers(data);
+    } catch {
+      // 記玩家失敗不影響統計
+    }
     renderPageReport();
+  }
+
+  // 在新分頁直接開戰報網址（例如別人貼的連結）時，遊戲常在腳本載入前就讀完那份戰報，攔截器沒看到，統計就出不來。
+  // 先從遊戲的快取拿（不用多發請求）；等一下還是沒有才自己讀一次
+  const REPORT_DETAIL_WAIT_MILLISECONDS = 2500;
+  const reportDetailTried = new Set();
+
+  function cachedReportDetail(id) {
+    try {
+      const client = findGameQueryClient();
+      const data = client && client.getQueryData(['report', id]);
+      return data && data.report ? data : null;
+    } catch {
+      return null;
+    }
+  }
+
+  function ensureReportDetail(id) {
+    if (pageReport.detail[id] || reportDetailTried.has(id)) return;
+    reportDetailTried.add(id);
+    const cached = cachedReportDetail(id);
+    if (cached) {
+      noticeReportDetail(id, cached);
+      return;
+    }
+    backgroundTimer.setTimeout(() => {
+      if (pageReport.detail[id]) return;
+      const later = cachedReportDetail(id);
+      if (later) {
+        noticeReportDetail(id, later);
+        return;
+      }
+      if (location.pathname !== `/reports/${id}`) return;
+      requestGameApi(`/api/reports/${id}`)
+        .then((data) => noticeReportDetail(id, data))
+        .catch((error) => setStatus(`戰報 #${id} 讀不到，統計不出來（${error.message}）`));
+    }, REPORT_DETAIL_WAIT_MILLISECONDS);
   }
 
   function huntReportKey(report) {
@@ -23276,6 +23317,7 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     if (detailMatch) {
       const parts = detailReportParts();
       report = pageReport.detail[Number(detailMatch[1])] || null;
+      if (!report) ensureReportDetail(Number(detailMatch[1]));
       ensureReportList(Number(detailMatch[1]));
       nav = reportDetailNavHtml(Number(detailMatch[1]));
       if (parts) {
@@ -23324,7 +23366,15 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     block.dataset.signature = signature;
     const active = document.activeElement;
     const typing = active && active.matches && active.matches(`#${PAGE_REPORT_ID} [data-ac-search]`) ? active.selectionStart : null;
-    block.innerHTML = pageReportHtml(report, withStatus, nav);
+    try {
+      block.innerHTML = pageReportHtml(report, withStatus, nav);
+    } catch (error) {
+      // 這份戰報有腳本沒看過的格式：留著遊戲原本的畫面，寫出原因方便回報
+      notePageError(`戰報 #${report.id || ''} 統計失敗：${error && error.stack ? error.stack : error}`);
+      restoreGame();
+      block.innerHTML = `<div style="color:#f87171">這份戰報統計失敗（${escapeHtml(error && error.message ? error.message : String(error))}），先顯示遊戲原本的內容</div>`;
+      return;
+    }
     if (typing !== null) {
       const search = block.querySelector('[data-ac-search]');
       search.focus();
