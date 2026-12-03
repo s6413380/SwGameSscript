@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         愛吉吉
 // @namespace    local.auto-clicker
-// @version      6.62
+// @version      6.63
 // @description  原地狩獵，可輔助移動到目標關卡（含子區域與地形切換）；可鍛造；體力與血條低時輔助用道具補給；統計戰鬥傷害、治療、控制、擊殺
 // @match        https://myteam.swordgale.online/*
 // @grant        none
@@ -1560,6 +1560,11 @@
       <label class="row"><input data-field="exploreStopOnNew" type="checkbox" style="flex:none;width:auto"> 看到新地圖就停在那層、跳提醒</label>
       <div class="hint">照填的順序一張張從頭往上走（沿路每層都打，跟刷王一樣會補給、休息、避難），每層記下遊戲給的分岔；開始時還沒看過的地圖名稱標「（新）」。地圖名稱後面接數字＝走到那層就好；不知道有幾層就寫「到底」或不接數字（例如「沼澤地 到底」）＝走到遊戲說不能再前行，在那層多打 2 場確定到底。全部走完回到原本的目標。要找跟某張卡有關的路，先把那張卡編進隊伍再勾。走的時候目標層數會顯示 999，是「一直往上」的意思。不能跟來回刷王同時開</div>
       <div data-role="explore-status" class="hint"></div>
+      <details data-role="route-map-box" style="margin-top:6px"><summary><b>🧭 路線紀錄</b>（每張地圖走過的層、看過的分岔，一直累積）</summary>
+        <div data-role="route-map"></div>
+        <div class="row"><button data-action="reset-route-map">清空路線紀錄</button></div>
+        <div class="hint">不管有沒有開探索，打怪、前行、後退回來的位置都會記，探索結束也不會清掉。「N/M 次有」＝到這層 M 次裡有 N 次看到這條路；黃字＝不是每次都有，可能要特定條件（例如某張卡在隊伍裡），對照下面記的隊伍卡種。「不能再前行」＝遊戲在那層說不能再往上</div>
+      </details>
     </div>
 
     <div data-tab="pause">
@@ -7049,6 +7054,7 @@
     }
     if (settings.combatEnabled || settings.skillDexEnabled) recordBattleFromApi(data.report, settings);
     if (settings.mapEventsEnabled) noticeMapEvents(data.report, data.huntInfo);
+    noteRoute(data.huntInfo);
     recordLootLedger('hunt', data.report);
     if (data.report) {
       pageReport.hunt = { report: data.report, at: Date.now() };
@@ -12782,6 +12788,99 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     return retarget(original.area, original.number, null, original.enabled);
   }
 
+  // 路線紀錄：每次打怪（含前行、後退）回來的位置都記，不跟著探索的單次進度清掉。
+  // 每層記到過幾次、哪幾次有分岔，分岔不是每次都出現（例如要某張卡在隊伍裡）看比例就知道；
+  // 第一次和最近一次看到分岔時的隊伍卡種也留著，方便對照是誰開的路
+  const ROUTE_MAP_KEY = 'aijijiRouteMap';
+  const ROUTE_TEAM_LIMIT = 3;
+  let routeMap = loadRouteMap();
+
+  function loadRouteMap() {
+    try {
+      const saved = JSON.parse(localStorage.getItem(ROUTE_MAP_KEY) || 'null');
+      if (saved && saved.zones) return saved;
+    } catch {
+      // 讀不到就從頭記
+    }
+    return { since: Date.now(), zones: {} };
+  }
+
+  function saveRouteMap() {
+    try {
+      localStorage.setItem(ROUTE_MAP_KEY, JSON.stringify(routeMap));
+    } catch {
+      // 存不了只是重新整理後歸零
+    }
+  }
+
+  function noteRoute(info) {
+    if (!info || info.huntZone === undefined || info.huntZone === null || !Number(info.huntZone)) return;
+    const stage = Number(info.huntStage) || 0;
+    if (!stage) return;
+    const zoneName = loadPlaces().zones[Number(info.huntZone)] || info.zoneName || `地圖 ${info.huntZone}`;
+    const zone = routeMap.zones[zoneName] || (routeMap.zones[zoneName] = { stages: {}, ends: {}, forks: {} });
+    zone.stages[stage] = (zone.stages[stage] || 0) + 1;
+    if (info.canForward === false) zone.ends[stage] = (zone.ends[stage] || 0) + 1;
+    const team = (Array.isArray(info.heroes) ? info.heroes : []).map((hero) => hero && (hero.type || hero.name)).filter(Boolean).join('、');
+    const now = Date.now();
+    (Array.isArray(info.paths) ? info.paths : []).forEach((forkPath) => {
+      if (!forkPath || !forkPath.zoneName) return;
+      const key = `${stage}|${forkPath.zoneName}`;
+      const fork = zone.forks[key] || (zone.forks[key] = { stage, name: String(forkPath.zoneName), seen: 0, first: now, teams: [] });
+      fork.seen++;
+      fork.last = now;
+      if (forkPath.desc) fork.desc = String(forkPath.desc).slice(0, 80);
+      if (team && !fork.teams.includes(team)) fork.teams = [team, ...fork.teams].slice(0, ROUTE_TEAM_LIMIT);
+    });
+    saveStatsLater(saveRouteMap);
+    const box = panel.querySelector('[data-role="route-map-box"]');
+    if (box && box.open) renderRouteMap();
+  }
+
+  let routeMapOpen = new Set();
+
+  function renderRouteMap() {
+    const container = panel.querySelector('[data-role="route-map"]');
+    if (!container) return;
+    if (container.querySelector('details')) routeMapOpen = new Set(Array.from(container.querySelectorAll('details[open]')).map((details) => details.dataset.routeOpen));
+    const zones = Object.entries(routeMap.zones);
+    if (!zones.length) {
+      container.innerHTML = '<div class="hint">還沒有資料：用 API 打幾場、走幾層就會出現</div>';
+      return;
+    }
+    const timeText = (at) => new Date(at).toLocaleString('zh-TW', { hour12: false, month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+    container.innerHTML = zones
+      .sort(([first], [second]) => first.localeCompare(second, 'zh-Hant'))
+      .map(([name, zone]) => {
+        const stages = Object.keys(zone.stages).map(Number).sort((first, second) => first - second);
+        const ends = Object.keys(zone.ends || {}).map(Number);
+        const end = ends.length ? Math.max(...ends) : 0;
+        const forks = Object.values(zone.forks).sort((first, second) => first.stage - second.stage || first.name.localeCompare(second.name, 'zh-Hant'));
+        const forkRows = forks
+          .map((fork) => {
+            const visits = zone.stages[fork.stage] || fork.seen;
+            const always = fork.seen >= visits;
+            return `<div style="margin-top:3px"><b>${fork.stage} 層</b> →「${escapeHtml(fork.name)}」<span style="color:${always ? SKILL_DEX_DIM : '#fbbf24'}" title="到這層 ${visits} 次，其中 ${fork.seen} 次有這條路">（${fork.seen}/${visits} 次有${always ? '' : '，不是每次都有'}）</span>${
+              fork.desc ? `<br><span style="color:${SKILL_DEX_DIM}">${escapeHtml(fork.desc)}</span>` : ''
+            }<br><span style="color:${SKILL_DEX_DIM}">第一次 ${escapeHtml(timeText(fork.first))}、最近 ${escapeHtml(timeText(fork.last))}${fork.teams.length ? `；當時隊伍：${escapeHtml(fork.teams.join(' ／ '))}` : ''}</span></div>`;
+          })
+          .join('');
+        const walked = stages.length ? `走過 ${stages[0]}–${stages[stages.length - 1]} 層` : '';
+        const key = `zone:${name}`;
+        return `<details data-route-open="${escapeHtml(key)}" ${routeMapOpen.has(key) ? 'open' : ''}><summary><b>${escapeHtml(name)}</b>（${[walked, end ? `${end} 層不能再前行` : '', `分岔 ${forks.length} 條`].filter(Boolean).join('，')}）</summary>
+          ${forkRows || '<div class="hint">走過的層都沒看到分岔</div>'}
+          <div class="hint" style="margin-top:3px">到過的層（次數）：${stages.map((stage) => `${stage}×${zone.stages[stage]}`).join('、')}</div></details>`;
+      })
+      .join('');
+  }
+
+  function resetRouteMap() {
+    if (!window.confirm('要清空路線紀錄嗎？')) return;
+    routeMap = { since: Date.now(), zones: {} };
+    saveRouteMap();
+    renderRouteMap();
+  }
+
   // 「直接移動回第 1 層」：大區在同一張圖裡也用 move/{編號} 跳回去，不一層層後退；
   // 分支本來就會被移動規劃直接移動出去，不用這裡。伺服器拒絕過直接移動就改回一層層後退
   function bossLoopJump(settings) {
@@ -13622,6 +13721,8 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
       importSettings(panel.querySelector('[data-role="import-text"]').value);
     } else if (action === 'reset-combat') {
       resetCombatStats();
+    } else if (action === 'reset-route-map') {
+      resetRouteMap();
     } else if (action === 'reset-map-events') {
       resetMapEvents();
     } else if (action === 'map-events-delete') {
@@ -27968,6 +28069,9 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
   renderCombatStats();
   seedSkillDex();
   renderSkillDex();
+  panel.querySelector('[data-role="route-map-box"]').addEventListener('toggle', (event) => {
+    if (event.currentTarget.open) renderRouteMap();
+  });
   panel.querySelector('[data-role="map-events-box"]').addEventListener('toggle', (event) => {
     if (event.currentTarget.open) renderMapEvents();
   });
