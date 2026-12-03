@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         愛吉吉
 // @namespace    local.auto-clicker
-// @version      6.64
+// @version      6.65
 // @description  原地狩獵，可輔助移動到目標關卡（含子區域與地形切換）；可鍛造；體力與血條低時輔助用道具補給；統計戰鬥傷害、治療、控制、擊殺
 // @match        https://myteam.swordgale.online/*
 // @grant        none
@@ -8692,7 +8692,7 @@
       return;
     }
     setMainAccountUid(account.uid);
-    setAccountMessage(`主帳號改成「${account.name}」：其他帳號登入時腳本暫停`, 'ok');
+    setAccountMessage(`主帳號改成「${account.name}」`, 'ok');
     checkAccountGuard();
   }
 
@@ -8779,7 +8779,6 @@
     background: rgba(245,158,11,.12); border: 1px solid rgba(245,158,11,.55); border-radius: 6px;
     padding: 5px 8px; margin: 0 6px; cursor: pointer; white-space: nowrap; display: inline-flex; align-items: center; gap: 4px; }
   .btn-open:hover { background: rgba(245,158,11,.22); }
-  .btn-open.paused { color: #fecaca; background: rgba(239,68,68,.18); border-color: rgba(239,68,68,.7); }
   .btn-open .cur { color: #e7e5e4; font-weight: 400; max-width: 140px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .pop { position: fixed; z-index: 2147483001; width: 380px; max-width: calc(100vw - 16px); max-height: calc(100vh - 16px); overflow: auto;
     background: #1c1917; color: #e7e5e4; border: 1px solid #57534e; border-radius: 10px; box-shadow: 0 12px 34px rgba(0,0,0,.6);
@@ -8816,7 +8815,6 @@
   .msg { margin: 8px 12px 0; padding: 6px 8px; font-size: 12px; border: 1px solid #57534e; border-radius: 5px; }
   .msg.ok { color: #6ee7b7; border-color: #6ee7b7; }
   .msg.err { color: #f87171; border-color: #f87171; }
-  .guard { margin: 8px 12px 0; padding: 6px 8px; font-size: 12px; border-radius: 5px; color: #fecaca; background: rgba(239,68,68,.15); border: 1px solid rgba(239,68,68,.6); }
   .foot { color: #78716c; font-size: 11px; padding: 0 12px 10px; line-height: 1.6; }
   `;
 
@@ -8846,7 +8844,7 @@
   function ensureAccountPopupHost() {
     if (accountPopupHost && accountPopupHost.isConnected) return;
     if (!document.body) return;
-    accountPopupHost = makeAccountHost('aijiji-account-switcher-pop');
+    accountPopupHost = makeAccountHost('account-switcher-pop');
     accountPopupRoot = accountPopupHost.shadowRootRef;
     accountPopupHost.style.cssText = 'position:static;display:contents';
     document.body.appendChild(accountPopupHost);
@@ -8859,7 +8857,7 @@
       if (accountButtonHost && accountButtonHost.isConnected && accountButtonHost.anchorRef === anchor && !accountButtonFloating) return;
       if (accountButtonHost) accountButtonHost.remove();
       accountButtonFloating = false;
-      accountButtonHost = makeAccountHost('aijiji-account-switcher');
+      accountButtonHost = makeAccountHost('account-switcher');
       accountButtonRoot = accountButtonHost.shadowRootRef;
       accountButtonHost.anchorRef = anchor;
       anchor.insertAdjacentElement('beforebegin', accountButtonHost);
@@ -8871,7 +8869,7 @@
     if (accountButtonHost) accountButtonHost.remove();
     if (!document.body) return;
     accountButtonFloating = true;
-    accountButtonHost = makeAccountHost('aijiji-account-switcher');
+    accountButtonHost = makeAccountHost('account-switcher');
     accountButtonRoot = accountButtonHost.shadowRootRef;
     accountButtonHost.anchorRef = null;
     accountButtonHost.style.cssText = 'position:fixed;top:8px;left:8px;z-index:2147483000';
@@ -8903,7 +8901,7 @@
       actions = `<button class="pri" data-act="login" data-id="${account.id}" ${isCurrent ? 'disabled' : ''}>${isCurrent ? '使用中' : '登入'}</button>
         <button data-act="edit" data-id="${account.id}">改名稱</button>
         <button data-act="verify" data-id="${account.id}">驗證</button>
-        ${isMain ? '' : `<button data-act="main" data-id="${account.id}" title="腳本只在這個帳號跑，其他帳號登入時暫停">設為主帳號</button>`}
+        ${isMain ? '' : `<button data-act="main" data-id="${account.id}">設為主帳號</button>`}
         <span class="sp"></span>
         <button data-act="up" data-id="${account.id}" ${index === 0 ? 'disabled' : ''} title="上移">↑</button>
         <button data-act="down" data-id="${account.id}" ${index === list.length - 1 ? 'disabled' : ''} title="下移">↓</button>
@@ -8920,23 +8918,17 @@
     const list = loadAccounts();
     const token = storedLoginToken();
     const current = token ? matchAccount(list, token) : null;
-    const label = (current ? current.name : token ? '未儲存的帳號' : '未登入') + (accountGuard.paused ? '（腳本暫停）' : '');
-    accountButtonRoot.innerHTML = `<style>${ACCOUNT_CSS}</style><button class="btn-open${accountGuard.paused ? ' paused' : ''}" data-act="toggle" title="切換帳號">切號<span class="cur">${accountEscape(label)}</span></button>`;
+    // 切號按鈕和面板在遊戲畫面上（截圖會拍到），只放帳號本身的資訊，暫停狀態只寫在愛吉吉面板的狀態列
+    const label = current ? current.name : token ? '未儲存的帳號' : '未登入';
+    accountButtonRoot.innerHTML = `<style>${ACCOUNT_CSS}</style><button class="btn-open" data-act="toggle" title="切換帳號">切號<span class="cur">${accountEscape(label)}</span></button>`;
     ensureAccountPopupHost();
     if (!accountPopupRoot) return;
     if (!accountPopupOpen) {
       accountPopupRoot.innerHTML = '';
       return;
     }
-    const mainAccount = list.find((item) => item.uid && item.uid === mainAccountUid());
-    const guardText = accountGuard.paused
-      ? `副帳號登入中：愛吉吉暫停${readPausedModes().length ? `，切回主帳號會接著${modesText(readPausedModes())}` : ''}`
-      : mainAccount
-        ? ''
-        : '還沒設主帳號：換到其他帳號時腳本不會暫停（在帳號上按「設為主帳號」）';
     const html = `<style>${ACCOUNT_CSS}</style><div class="pop">
       <div class="hd"><b>帳號切換</b><span><button data-act="logout" ${token ? '' : 'disabled'}>登出</button> <button data-act="close">×</button></span></div>
-      ${guardText ? `<div class="guard">${accountEscape(guardText)}</div>` : ''}
       ${accountMessage ? `<div class="msg ${accountMessageType}">${accountEscape(accountMessage)}</div>` : ''}
       <div class="list">${list.map((account, index) => accountCardHtml(account, index, list, current)).join('') || '<div class="empty">還沒有儲存帳號。先用帳號密碼登入，再按下面的「儲存目前登入的帳號」。</div>'}</div>
       <div class="add">
@@ -8950,7 +8942,7 @@
           <button data-act="saveCur" ${token ? '' : 'disabled'} title="把現在登入中的帳號存起來">儲存目前登入的帳號</button>
         </div>
       </div>
-      <div class="foot">★主帳號＝愛吉吉只在這個帳號跑；換到其他帳號時打怪、鍛造、挖礦、修練都停，也不記副帳號的資料，切回主帳號自動接著跑。第一個存的帳號會先當主帳號。token 等同帳號密碼，只存在這個瀏覽器（不會上傳雲端或中繼站），不要貼給別人。遊戲換發 token 時會跟著更新。</div>
+      <div class="foot">token 等同帳號密碼，只存在這個瀏覽器，不要貼給別人。遊戲換發 token 時會跟著更新。</div>
     </div>`;
     const oldName = accountPopupRoot.getElementById('newName');
     const oldToken = accountPopupRoot.getElementById('newToken');
