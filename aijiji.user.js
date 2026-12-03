@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         愛吉吉
 // @namespace    local.auto-clicker
-// @version      6.63
+// @version      6.64
 // @description  原地狩獵，可輔助移動到目標關卡（含子區域與地形切換）；可鍛造；體力與血條低時輔助用道具補給；統計戰鬥傷害、治療、控制、擊殺
 // @match        https://myteam.swordgale.online/*
 // @grant        none
@@ -5881,6 +5881,8 @@
   }
 
   async function sendGameRequestNow(path, options = {}) {
+    // 所有腳本自己送的請求都經過這裡：副帳號登入中一律不送，漏停的功能也碰不到副帳號
+    if (accountGuard.paused) throw new Error(`副帳號「${accountGuard.name}」登入中，腳本暫停`);
     const token = currentGameToken();
     if (!token) throw new Error('還沒取得 token，請在遊戲裡點一下任一分頁再試');
     const controller = new AbortController();
@@ -8351,6 +8353,744 @@
       oscillator.start(startAt);
       oscillator.stop(startAt + 0.2);
     }
+  }
+
+  // 帳號切換（從獨立的「Token 帳號切換 1.0.0」併進來）：上方選單「英雄」左邊的「切號」按鈕，存多組 token 一鍵切換。
+  // 腳本的設定、統計都不分帳號，換到副帳號時整個腳本暫停（停掉打怪、鍛造、挖礦、修練，也不記副帳號的資料），
+  // 切回主帳號再接著跑原本在跑的。token 等同帳號密碼：只放在這個瀏覽器的 localStorage，雲端同步、中繼站都不會帶
+  const ACCOUNTS_KEY = 'aijijiAccounts';
+  const ACCOUNT_ACTIVE_KEY = 'aijijiAccountActive';
+  const MAIN_ACCOUNT_KEY = 'aijijiMainAccount';
+  // 暫停時原本在跑的（hunt,forge…）；每個分頁各記各的，重新整理、換頁都還在
+  const ACCOUNT_PAUSED_MODES_KEY = 'aijijiAccountPausedModes';
+  const accountGuard = { paused: false, name: '' };
+  // 驗證別的帳號會帶那個帳號的 token 讀個人資料：這段期間攔截器整個放行，不能被記成目前的 token、金錢、角色
+  let accountProbeActive = false;
+
+  function loadAccounts() {
+    try {
+      const list = JSON.parse(localStorage.getItem(ACCOUNTS_KEY) || '[]');
+      return Array.isArray(list) ? list : [];
+    } catch {
+      return [];
+    }
+  }
+
+  function saveAccounts(list) {
+    try {
+      localStorage.setItem(ACCOUNTS_KEY, JSON.stringify(list));
+    } catch {
+      // 存不了就只有這次有效
+    }
+  }
+
+  const activeAccountId = () => localStorage.getItem(ACCOUNT_ACTIVE_KEY) || '';
+  const setActiveAccountId = (id) => localStorage.setItem(ACCOUNT_ACTIVE_KEY, id || '');
+  const mainAccountUid = () => localStorage.getItem(MAIN_ACCOUNT_KEY) || '';
+  const setMainAccountUid = (uid) => localStorage.setItem(MAIN_ACCOUNT_KEY, uid || '');
+
+  function storedLoginToken() {
+    try {
+      return localStorage.getItem('token') || '';
+    } catch {
+      return '';
+    }
+  }
+
+  const cleanToken = (text) =>
+    String(text || '')
+      .trim()
+      .replace(/^Bearer\s+/i, '')
+      .replace(/^["']|["']$/g, '')
+      .trim();
+
+  // 遊戲的 token 是 JWT，payload 有 userId、exp：不用問伺服器就知道是哪個帳號、何時過期
+  function decodeJwt(token) {
+    try {
+      const part = String(token).trim().split('.')[1];
+      if (!part) return null;
+      let base64 = part.replace(/-/g, '+').replace(/_/g, '/');
+      while (base64.length % 4) base64 += '=';
+      const json = decodeURIComponent(
+        atob(base64)
+          .split('')
+          .map((char) => '%' + char.charCodeAt(0).toString(16).padStart(2, '0'))
+          .join(''),
+      );
+      const payload = JSON.parse(json);
+      return payload && typeof payload === 'object' ? payload : null;
+    } catch {
+      return null;
+    }
+  }
+
+  function tokenUid(token) {
+    const payload = decodeJwt(token);
+    return payload && payload.userId != null ? String(payload.userId) : '';
+  }
+
+  // 伺服器回應可能換發新 token（標頭 token），要跟著存，不然存起來的會過期
+  async function fetchAccountProfile(token) {
+    let pending;
+    accountProbeActive = true;
+    try {
+      pending = window.fetch('/api/profile', { headers: { token }, cache: 'no-store' });
+    } finally {
+      accountProbeActive = false;
+    }
+    const response = await pending;
+    const fresh = response.headers.get('token') || '';
+    if (response.status === 401 || response.status === 403) {
+      const error = new Error('token 無效或已過期');
+      error.invalid = true;
+      throw error;
+    }
+    if (!response.ok) throw new Error(`伺服器回應 ${response.status}`);
+    return { fresh, data: await response.json() };
+  }
+
+  function accountInfoOf(data) {
+    if (!data || typeof data !== 'object') return {};
+    const user = data.user && typeof data.user === 'object' ? data.user : data;
+    const uid = user.id != null ? user.id : user.userId != null ? user.userId : null;
+    return { uid: uid == null ? null : String(uid), who: String(user.nickname || user.name || ''), money: typeof user.money === 'number' ? user.money : null };
+  }
+
+  // ---- 主帳號守門：目前登入的不是主帳號就暫停 ----
+
+  function readPausedModes() {
+    try {
+      return (sessionStorage.getItem(ACCOUNT_PAUSED_MODES_KEY) || '').split(',').filter(Boolean);
+    } catch {
+      return [];
+    }
+  }
+
+  function writePausedModes(modes) {
+    try {
+      if (modes.length) sessionStorage.setItem(ACCOUNT_PAUSED_MODES_KEY, [...new Set(modes)].join(','));
+      else sessionStorage.removeItem(ACCOUNT_PAUSED_MODES_KEY);
+    } catch {
+      // 記不住就切回來時不自動接著跑
+    }
+  }
+
+  function startModes(modes) {
+    if (modes.includes('hunt')) start(false);
+    if (modes.includes('forge')) start(true);
+    if (modes.includes('mine')) startMiningRunner();
+    if (modes.includes('practice')) startPracticeRunner();
+  }
+
+  const modesText = (modes) => modes.map((mode) => ({ hunt: '打怪', forge: '鍛造', mine: '挖礦', practice: '修練' })[mode] || mode).join('、');
+
+  function accountNameOfToken(token) {
+    const account = matchAccount(loadAccounts(), token);
+    return account ? account.name : '未儲存的帳號';
+  }
+
+  // 主帳號沒設、或 token 看不出帳號時不擋，照原本的方式跑
+  function shouldPauseForAccount(token) {
+    const mainUid = mainAccountUid();
+    const uid = tokenUid(token);
+    return Boolean(mainUid && token && uid && uid !== mainUid);
+  }
+
+  function pauseForAccount(name, extraModes = []) {
+    const modes = [...readPausedModes(), ...extraModes, ...resumeModes().split(',').filter(Boolean)];
+    writePausedModes(modes);
+    const message = `副帳號「${name}」登入中，腳本暫停；切回主帳號會${modes.length ? `接著${modesText([...new Set(modes)])}` : '恢復'}`;
+    if (state.running || state.verifyResumeMode !== null) stop(message);
+    stopForgeRunner(message);
+    stopMiningRunner(message);
+    stopPracticeRunner(message);
+    accountGuard.paused = true;
+    accountGuard.name = name;
+    gameToken = '';
+    setStatus(message);
+  }
+
+  function resumeForAccount() {
+    accountGuard.paused = false;
+    accountGuard.name = '';
+    gameToken = '';
+    const modes = readPausedModes();
+    writePausedModes([]);
+    if (!modes.length) {
+      setStatus('已切回主帳號，腳本恢復');
+      return;
+    }
+    setStatus(`已切回主帳號，5 秒後接著${modesText(modes)}`);
+    backgroundTimer.setTimeout(() => {
+      if (!accountGuard.paused) startModes(modes);
+    }, 5000);
+  }
+
+  function checkAccountGuard() {
+    const token = storedLoginToken();
+    const pause = shouldPauseForAccount(token);
+    if (pause && !accountGuard.paused) pauseForAccount(accountNameOfToken(token));
+    else if (!pause && accountGuard.paused) resumeForAccount();
+  }
+
+  // 載入時：副帳號就把「重新整理前在跑的」也記進暫停清單，不要接著跑；主帳號而且有暫停清單就接著跑。回傳 true＝已處理
+  function holdResumeForAccount(resumeAfterReload) {
+    const token = storedLoginToken();
+    if (shouldPauseForAccount(token)) {
+      pauseForAccount(accountNameOfToken(token), String(resumeAfterReload || '').split(',').filter(Boolean));
+      return true;
+    }
+    const modes = [...new Set([...readPausedModes(), ...String(resumeAfterReload || '').split(',').filter(Boolean)])];
+    writePausedModes([]);
+    if (!modes.length) return true;
+    setStatus(`主帳號登入中，5 秒後接著${modesText(modes)}`);
+    backgroundTimer.setTimeout(() => {
+      if (!accountGuard.paused) startModes(modes);
+    }, 5000);
+    return true;
+  }
+
+  // ---- 帳號清單操作 ----
+  let accountMessage = '';
+  let accountMessageType = '';
+  let accountClearInputs = false;
+  const setAccountMessage = (message, type) => {
+    accountMessage = message;
+    accountMessageType = type || '';
+    renderAccountSwitcher();
+  };
+  const newAccountId = () => 'a' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5);
+
+  function addAccount(rawToken, name) {
+    const token = cleanToken(rawToken);
+    if (!token) return setAccountMessage('請先貼上 token', 'err');
+    if (/\s/.test(token)) return setAccountMessage('token 不能包含空白或換行，請貼完整的一段', 'err');
+    const payload = decodeJwt(token);
+    const uid = tokenUid(token) || null;
+    const list = loadAccounts();
+    let account = list.find((item) => item.token === token) || (uid ? list.find((item) => item.uid === uid) : null);
+    const isNew = !account;
+    if (!account) {
+      account = { id: newAccountId(), createdAt: Date.now() };
+      list.push(account);
+    }
+    account.token = token;
+    if (uid) account.uid = uid;
+    account.exp = payload && payload.exp ? payload.exp : null;
+    const trimmed = String(name == null ? '' : name).trim();
+    if (trimmed) account.name = trimmed;
+    if (!account.name) account.name = '未命名帳號 ' + list.length;
+    account.updatedAt = Date.now();
+    saveAccounts(list);
+    // 第一次存帳號時先把它當主帳號（通常是先存自己平常掛機的那個），之後可以在清單裡改
+    if (!mainAccountUid() && uid) setMainAccountUid(uid);
+    accountClearInputs = true;
+    setAccountMessage(isNew ? `已新增「${account.name}」，正在驗證…` : '這個帳號已經存過，token 與名稱已更新', 'ok');
+    verifyAccount(account.id, true);
+  }
+
+  async function verifyAccount(id, quiet) {
+    const account = loadAccounts().find((item) => item.id === id);
+    if (!account) return;
+    try {
+      const { fresh, data } = await fetchAccountProfile(account.token);
+      const info = accountInfoOf(data);
+      let list = loadAccounts();
+      const target = list.find((item) => item.id === id);
+      if (!target) return;
+      // 同一個遊戲帳號已經存成別筆就併過去，避免重複
+      const duplicate = info.uid && list.find((item) => item.id !== id && item.uid === info.uid);
+      if (duplicate) {
+        duplicate.token = fresh || target.token;
+        duplicate.name = target.name || duplicate.name;
+        Object.assign(duplicate, { who: info.who, money: info.money, checkedAt: Date.now(), invalid: false });
+        list = list.filter((item) => item.id !== id);
+        if (activeAccountId() === id) setActiveAccountId(duplicate.id);
+        saveAccounts(list);
+        setAccountMessage(`這個遊戲帳號已經存過，已更新為「${duplicate.name}」`, 'ok');
+        return;
+      }
+      if (fresh && fresh !== target.token) target.token = fresh;
+      target.uid = info.uid || target.uid || null;
+      Object.assign(target, { who: info.who, money: info.money, checkedAt: Date.now(), invalid: false });
+      saveAccounts(list);
+      setAccountMessage(`${quiet ? '已儲存' : '已更新'}「${target.name}」`, 'ok');
+    } catch (error) {
+      const list = loadAccounts();
+      const target = list.find((item) => item.id === id);
+      if (target) {
+        target.invalid = Boolean(error.invalid);
+        target.checkedAt = Date.now();
+        saveAccounts(list);
+      }
+      setAccountMessage(`「${account.name || ''}」驗證失敗：${error.message}`, 'err');
+    }
+  }
+
+  function loginWithAccount(id) {
+    const account = loadAccounts().find((item) => item.id === id);
+    if (!account) return;
+    if (account.exp && account.exp * 1000 <= Date.now()) {
+      setAccountMessage(`「${account.name}」的 token 已過期，請先用帳號密碼登入這個帳號，再按「儲存目前登入的帳號」更新`, 'err');
+      return;
+    }
+    // 換頁前先停：不然頁面卸載時會記成「重新整理後接著跑」，到副帳號就照跑了
+    if (shouldPauseForAccount(account.token) && !accountGuard.paused) pauseForAccount(account.name);
+    try {
+      localStorage.setItem('token', account.token);
+    } catch (error) {
+      setAccountMessage(`無法寫入登入資料：${error.message}`, 'err');
+      return;
+    }
+    setActiveAccountId(id);
+    location.href = '/heroes';
+  }
+
+  function logoutAccount() {
+    try {
+      localStorage.removeItem('token');
+    } catch {
+      // 移不掉就交給登入頁
+    }
+    setActiveAccountId('');
+    location.href = '/login';
+  }
+
+  function removeAccount(id) {
+    const removed = loadAccounts().find((item) => item.id === id);
+    saveAccounts(loadAccounts().filter((item) => item.id !== id));
+    if (activeAccountId() === id) setActiveAccountId('');
+    if (removed && removed.uid && removed.uid === mainAccountUid()) setMainAccountUid('');
+    accountPendingDelete = null;
+    setAccountMessage('已刪除', 'ok');
+  }
+
+  function renameAccount(id, name) {
+    const list = loadAccounts();
+    const account = list.find((item) => item.id === id);
+    if (!account) return;
+    account.name = String(name || '').trim() || account.who || '未命名帳號';
+    saveAccounts(list);
+    accountEditing = null;
+    renderAccountSwitcher();
+  }
+
+  function moveAccount(id, direction) {
+    const list = loadAccounts();
+    const index = list.findIndex((item) => item.id === id);
+    const other = index + direction;
+    if (index < 0 || other < 0 || other >= list.length) return;
+    [list[index], list[other]] = [list[other], list[index]];
+    saveAccounts(list);
+    renderAccountSwitcher();
+  }
+
+  function setMainAccount(id) {
+    const account = loadAccounts().find((item) => item.id === id);
+    if (!account || !account.uid) {
+      setAccountMessage('這筆看不出是哪個帳號（token 不是 JWT），先按「驗證」', 'err');
+      return;
+    }
+    setMainAccountUid(account.uid);
+    setAccountMessage(`主帳號改成「${account.name}」：其他帳號登入時腳本暫停`, 'ok');
+    checkAccountGuard();
+  }
+
+  // ---- token 自動同步：遊戲會換發 token，存起來的要跟著更新，下次切回來才不會失效 ----
+  let lastSeenLoginToken = null;
+
+  // token 字串 → JWT 的 userId → 目前使用中的那筆，三層判斷是哪個帳號
+  function matchAccount(list, token) {
+    if (!token) return null;
+    const byToken = list.find((item) => item.token === token);
+    if (byToken) return byToken;
+    const uid = tokenUid(token);
+    if (uid) {
+      const byUid = list.find((item) => item.uid === uid);
+      if (byUid) return byUid;
+    }
+    const active = list.find((item) => item.id === activeAccountId());
+    // 自己用帳號密碼改登別的帳號時，不能蓋掉原本那筆的 token
+    if (active && (!uid || !active.uid || active.uid === uid)) return active;
+    return null;
+  }
+
+  function syncLoginToken() {
+    const token = storedLoginToken();
+    if (token === lastSeenLoginToken) return;
+    lastSeenLoginToken = token;
+    checkAccountGuard();
+    if (!token) {
+      if (activeAccountId()) setActiveAccountId('');
+      if (accountPopupOpen) renderAccountSwitcher();
+      return;
+    }
+    const list = loadAccounts();
+    const target = matchAccount(list, token);
+    if (!target) {
+      if (activeAccountId()) setActiveAccountId('');
+      renderAccountSwitcher();
+      return;
+    }
+    const payload = decodeJwt(token);
+    let dirty = false;
+    if (target.token !== token) {
+      target.token = token;
+      target.updatedAt = Date.now();
+      dirty = true;
+    }
+    if (payload && payload.exp && target.exp !== payload.exp) {
+      target.exp = payload.exp;
+      dirty = true;
+    }
+    if (payload && payload.userId != null && !target.uid) {
+      target.uid = String(payload.userId);
+      dirty = true;
+    }
+    if (dirty) saveAccounts(list);
+    if (activeAccountId() !== target.id) setActiveAccountId(target.id);
+    renderAccountSwitcher();
+  }
+
+  // ---- 畫面：遊戲的 nav 有 backdrop-blur，裡面的 position:fixed 會以 nav 為基準，所以按鈕掛在 nav、彈出面板另外掛 body ----
+  let accountButtonHost = null;
+  let accountButtonRoot = null;
+  let accountPopupHost = null;
+  let accountPopupRoot = null;
+  let accountPopupOpen = false;
+  let accountEditing = null;
+  let accountPendingDelete = null;
+  let accountButtonFloating = false;
+  const accountEscape = (text) => String(text == null ? '' : text).replace(/[&<>"']/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
+  const accountDate = (milliseconds) => {
+    const date = new Date(milliseconds);
+    return `${date.getFullYear()}/${date.getMonth() + 1}/${date.getDate()}`;
+  };
+  const accountTime = (milliseconds) => {
+    const date = new Date(milliseconds);
+    const pad = (number) => String(number).padStart(2, '0');
+    return `${date.getMonth() + 1}/${date.getDate()} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+  };
+
+  const ACCOUNT_CSS = `
+  :host { all: initial; display: inline-flex; align-items: center; vertical-align: middle; }
+  * { box-sizing: border-box; }
+  .btn-open { font: 600 12px/1 "Noto Sans TC","Microsoft JhengHei",system-ui,sans-serif; color: #fde68a;
+    background: rgba(245,158,11,.12); border: 1px solid rgba(245,158,11,.55); border-radius: 6px;
+    padding: 5px 8px; margin: 0 6px; cursor: pointer; white-space: nowrap; display: inline-flex; align-items: center; gap: 4px; }
+  .btn-open:hover { background: rgba(245,158,11,.22); }
+  .btn-open.paused { color: #fecaca; background: rgba(239,68,68,.18); border-color: rgba(239,68,68,.7); }
+  .btn-open .cur { color: #e7e5e4; font-weight: 400; max-width: 140px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .pop { position: fixed; z-index: 2147483001; width: 380px; max-width: calc(100vw - 16px); max-height: calc(100vh - 16px); overflow: auto;
+    background: #1c1917; color: #e7e5e4; border: 1px solid #57534e; border-radius: 10px; box-shadow: 0 12px 34px rgba(0,0,0,.6);
+    font: 13px/1.5 "Noto Sans TC","Microsoft JhengHei",system-ui,sans-serif; }
+  .hd { display: flex; align-items: center; justify-content: space-between; padding: 8px 12px; background: #292524; border-bottom: 1px solid #57534e; border-radius: 10px 10px 0 0; }
+  .hd b { color: #fbbf24; }
+  button { font: inherit; font-size: 12px; color: #e7e5e4; background: #44403c; border: 1px solid #57534e; border-radius: 5px; padding: 3px 9px; cursor: pointer; }
+  button:hover { background: #57534e; }
+  button.pri { background: #b45309; border-color: #f59e0b; color: #fff; }
+  button.pri:hover { background: #d97706; }
+  button.danger { border-color: #f87171; color: #f87171; }
+  button:disabled { opacity: .45; cursor: default; }
+  .list { padding: 6px 12px; }
+  .empty { color: #a8a29e; padding: 12px 0; }
+  .acc { border: 1px solid #44403c; border-radius: 8px; background: #292524; padding: 8px 10px; margin: 6px 0; }
+  .acc.cur { border-color: #f59e0b; }
+  .acc.bad { border-color: #f87171; }
+  .row1 { display: flex; align-items: center; gap: 6px; }
+  .name { color: #fff; font-weight: 700; font-size: 14px; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .badge { font-size: 11px; padding: 0 5px; border: 1px solid; border-radius: 4px; white-space: nowrap; }
+  .badge.cur { color: #fbbf24; border-color: #fbbf24; }
+  .badge.main { color: #6ee7b7; border-color: #6ee7b7; }
+  .badge.bad { color: #f87171; border-color: #f87171; }
+  .badge.warn { color: #fb923c; border-color: #fb923c; }
+  .meta { color: #a8a29e; font-size: 12px; margin-top: 2px; }
+  .acts { display: flex; gap: 4px; margin-top: 6px; flex-wrap: wrap; }
+  .acts .sp { flex: 1; }
+  input, textarea { width: 100%; font: inherit; color: #fff; background: #0c0a09; border: 1px solid #57534e; border-radius: 5px; padding: 5px 7px; outline: none; }
+  input:focus, textarea:focus { border-color: #f59e0b; }
+  textarea { height: 58px; resize: vertical; font-family: ui-monospace, Consolas, monospace; font-size: 11px; word-break: break-all; }
+  .add { border-top: 1px solid #44403c; padding: 10px 12px 12px; }
+  .add .t { color: #fbbf24; font-weight: 700; margin-bottom: 6px; }
+  .add label { display: block; color: #a8a29e; font-size: 12px; margin: 6px 0 3px; }
+  .msg { margin: 8px 12px 0; padding: 6px 8px; font-size: 12px; border: 1px solid #57534e; border-radius: 5px; }
+  .msg.ok { color: #6ee7b7; border-color: #6ee7b7; }
+  .msg.err { color: #f87171; border-color: #f87171; }
+  .guard { margin: 8px 12px 0; padding: 6px 8px; font-size: 12px; border-radius: 5px; color: #fecaca; background: rgba(239,68,68,.15); border: 1px solid rgba(239,68,68,.6); }
+  .foot { color: #78716c; font-size: 11px; padding: 0 12px 10px; line-height: 1.6; }
+  `;
+
+  // 上方選單的「英雄」分頁（<a href="/heroes">）
+  function accountAnchor() {
+    const nav = document.querySelector('nav');
+    if (!nav) return null;
+    const links = [...nav.querySelectorAll('a')];
+    const byHref = links.find((link) => {
+      const href = link.getAttribute('href') || '';
+      return href === '/heroes' || href === 'heroes' || /\/heroes(\/|$)/.test(href);
+    });
+    if (byHref) return byHref;
+    return [...nav.querySelectorAll('a,button')].find((element) => element.textContent.trim() === '英雄') || null;
+  }
+
+  function makeAccountHost(id) {
+    const host = document.createElement('span');
+    host.id = id;
+    const root = host.attachShadow({ mode: 'open' });
+    root.addEventListener('click', onAccountClick);
+    root.addEventListener('keydown', onAccountKey);
+    host.shadowRootRef = root;
+    return host;
+  }
+
+  function ensureAccountPopupHost() {
+    if (accountPopupHost && accountPopupHost.isConnected) return;
+    if (!document.body) return;
+    accountPopupHost = makeAccountHost('aijiji-account-switcher-pop');
+    accountPopupRoot = accountPopupHost.shadowRootRef;
+    accountPopupHost.style.cssText = 'position:static;display:contents';
+    document.body.appendChild(accountPopupHost);
+  }
+
+  function ensureAccountButton() {
+    ensureAccountPopupHost();
+    const anchor = accountAnchor();
+    if (anchor) {
+      if (accountButtonHost && accountButtonHost.isConnected && accountButtonHost.anchorRef === anchor && !accountButtonFloating) return;
+      if (accountButtonHost) accountButtonHost.remove();
+      accountButtonFloating = false;
+      accountButtonHost = makeAccountHost('aijiji-account-switcher');
+      accountButtonRoot = accountButtonHost.shadowRootRef;
+      accountButtonHost.anchorRef = anchor;
+      anchor.insertAdjacentElement('beforebegin', accountButtonHost);
+      renderAccountSwitcher();
+      return;
+    }
+    // 登入頁這類沒有選單的頁面：浮在左上角
+    if (accountButtonHost && accountButtonHost.isConnected && accountButtonFloating) return;
+    if (accountButtonHost) accountButtonHost.remove();
+    if (!document.body) return;
+    accountButtonFloating = true;
+    accountButtonHost = makeAccountHost('aijiji-account-switcher');
+    accountButtonRoot = accountButtonHost.shadowRootRef;
+    accountButtonHost.anchorRef = null;
+    accountButtonHost.style.cssText = 'position:fixed;top:8px;left:8px;z-index:2147483000';
+    document.body.appendChild(accountButtonHost);
+    renderAccountSwitcher();
+  }
+
+  function accountCardHtml(account, index, list, current) {
+    const isCurrent = Boolean(current) && account.id === current.id;
+    const isMain = Boolean(account.uid) && account.uid === mainAccountUid();
+    const now = Date.now();
+    const expired = Boolean(account.exp && account.exp * 1000 <= now);
+    const days = account.exp ? Math.floor((account.exp * 1000 - now) / 86400000) : null;
+    const badges =
+      (isMain ? '<span class="badge main">★主帳號</span>' : '') +
+      (isCurrent ? '<span class="badge cur">目前登入</span>' : '') +
+      (expired ? '<span class="badge bad">已過期</span>' : account.invalid ? '<span class="badge bad">token 失效</span>' : days != null && days < 3 ? '<span class="badge warn">快過期</span>' : '');
+    const who = [account.who || '', account.money != null ? '$' + Number(account.money).toLocaleString() : ''].filter(Boolean).join('・');
+    const checked = [account.exp ? `到期 ${accountDate(account.exp * 1000)}${expired ? '' : `（剩 ${days} 天）`}` : '', account.checkedAt ? `驗證 ${accountTime(account.checkedAt)}` : '尚未驗證'].filter(Boolean).join('　');
+    const nameHtml =
+      accountEditing === account.id
+        ? `<input data-edit="${account.id}" value="${accountEscape(account.name)}" maxlength="40">`
+        : `<span class="name" title="${accountEscape(account.name)}">${accountEscape(account.name)}</span>${badges}`;
+    let actions;
+    if (accountEditing === account.id) actions = `<button class="pri" data-act="saveName" data-id="${account.id}">儲存名稱</button><button data-act="cancelEdit">取消</button>`;
+    else if (accountPendingDelete === account.id)
+      actions = `<span style="color:#f87171;font-size:12px;align-self:center">確定刪除？</span><button class="danger" data-act="delYes" data-id="${account.id}">刪除</button><button data-act="delNo">取消</button>`;
+    else
+      actions = `<button class="pri" data-act="login" data-id="${account.id}" ${isCurrent ? 'disabled' : ''}>${isCurrent ? '使用中' : '登入'}</button>
+        <button data-act="edit" data-id="${account.id}">改名稱</button>
+        <button data-act="verify" data-id="${account.id}">驗證</button>
+        ${isMain ? '' : `<button data-act="main" data-id="${account.id}" title="腳本只在這個帳號跑，其他帳號登入時暫停">設為主帳號</button>`}
+        <span class="sp"></span>
+        <button data-act="up" data-id="${account.id}" ${index === 0 ? 'disabled' : ''} title="上移">↑</button>
+        <button data-act="down" data-id="${account.id}" ${index === list.length - 1 ? 'disabled' : ''} title="下移">↓</button>
+        <button class="danger" data-act="del" data-id="${account.id}">刪除</button>`;
+    return `<div class="acc${isCurrent ? ' cur' : ''}${account.invalid || expired ? ' bad' : ''}">
+      <div class="row1">${nameHtml}</div>
+      ${who ? `<div class="meta">${accountEscape(who)}</div>` : ''}
+      <div class="meta">${accountEscape(checked)}</div>
+      <div class="acts">${actions}</div></div>`;
+  }
+
+  function renderAccountSwitcher() {
+    if (!accountButtonRoot) return;
+    const list = loadAccounts();
+    const token = storedLoginToken();
+    const current = token ? matchAccount(list, token) : null;
+    const label = (current ? current.name : token ? '未儲存的帳號' : '未登入') + (accountGuard.paused ? '（腳本暫停）' : '');
+    accountButtonRoot.innerHTML = `<style>${ACCOUNT_CSS}</style><button class="btn-open${accountGuard.paused ? ' paused' : ''}" data-act="toggle" title="切換帳號">切號<span class="cur">${accountEscape(label)}</span></button>`;
+    ensureAccountPopupHost();
+    if (!accountPopupRoot) return;
+    if (!accountPopupOpen) {
+      accountPopupRoot.innerHTML = '';
+      return;
+    }
+    const mainAccount = list.find((item) => item.uid && item.uid === mainAccountUid());
+    const guardText = accountGuard.paused
+      ? `副帳號登入中：愛吉吉暫停${readPausedModes().length ? `，切回主帳號會接著${modesText(readPausedModes())}` : ''}`
+      : mainAccount
+        ? ''
+        : '還沒設主帳號：換到其他帳號時腳本不會暫停（在帳號上按「設為主帳號」）';
+    const html = `<style>${ACCOUNT_CSS}</style><div class="pop">
+      <div class="hd"><b>帳號切換</b><span><button data-act="logout" ${token ? '' : 'disabled'}>登出</button> <button data-act="close">×</button></span></div>
+      ${guardText ? `<div class="guard">${accountEscape(guardText)}</div>` : ''}
+      ${accountMessage ? `<div class="msg ${accountMessageType}">${accountEscape(accountMessage)}</div>` : ''}
+      <div class="list">${list.map((account, index) => accountCardHtml(account, index, list, current)).join('') || '<div class="empty">還沒有儲存帳號。先用帳號密碼登入，再按下面的「儲存目前登入的帳號」。</div>'}</div>
+      <div class="add">
+        <div class="t">新增帳號</div>
+        <label>名稱（方便自己辨認，例如：主號、倉庫號、小號A）</label>
+        <input id="newName" maxlength="40" placeholder="幫這個帳號取個名字">
+        <label>Token（可留空，直接存目前登入中的）</label>
+        <textarea id="newToken" placeholder="貼上 token" spellcheck="false" autocomplete="off"></textarea>
+        <div class="acts">
+          <button class="pri" data-act="add">新增 token</button>
+          <button data-act="saveCur" ${token ? '' : 'disabled'} title="把現在登入中的帳號存起來">儲存目前登入的帳號</button>
+        </div>
+      </div>
+      <div class="foot">★主帳號＝愛吉吉只在這個帳號跑；換到其他帳號時打怪、鍛造、挖礦、修練都停，也不記副帳號的資料，切回主帳號自動接著跑。第一個存的帳號會先當主帳號。token 等同帳號密碼，只存在這個瀏覽器（不會上傳雲端或中繼站），不要貼給別人。遊戲換發 token 時會跟著更新。</div>
+    </div>`;
+    const oldName = accountPopupRoot.getElementById('newName');
+    const oldToken = accountPopupRoot.getElementById('newToken');
+    const keep = accountClearInputs ? null : { name: oldName ? oldName.value : '', token: oldToken ? oldToken.value : '' };
+    accountClearInputs = false;
+    accountPopupRoot.innerHTML = html;
+    if (keep) {
+      accountPopupRoot.getElementById('newName').value = keep.name;
+      accountPopupRoot.getElementById('newToken').value = keep.token;
+    }
+    placeAccountPopup();
+    if (accountEditing) {
+      const input = accountPopupRoot.querySelector('[data-edit]');
+      if (input) {
+        input.focus();
+        input.select();
+      }
+    }
+  }
+
+  function placeAccountPopup() {
+    if (!accountPopupRoot || !accountButtonRoot) return;
+    const popup = accountPopupRoot.querySelector('.pop');
+    const button = accountButtonRoot.querySelector('.btn-open');
+    if (!popup || !button) return;
+    const rect = button.getBoundingClientRect();
+    const viewWidth = document.documentElement.clientWidth;
+    const viewHeight = document.documentElement.clientHeight;
+    const width = Math.min(380, viewWidth - 16);
+    const top = Math.min(rect.bottom + 6, viewHeight - 120);
+    popup.style.left = Math.min(Math.max(8, rect.left), viewWidth - width - 8) + 'px';
+    popup.style.top = top + 'px';
+    popup.style.maxHeight = Math.max(200, viewHeight - top - 8) + 'px';
+  }
+
+  function onAccountClick(event) {
+    const button = event.target.closest('[data-act]');
+    if (!button) return;
+    const id = button.dataset.id;
+    switch (button.dataset.act) {
+      case 'toggle':
+        accountPopupOpen = !accountPopupOpen;
+        accountMessage = '';
+        accountEditing = null;
+        accountPendingDelete = null;
+        renderAccountSwitcher();
+        break;
+      case 'close':
+        accountPopupOpen = false;
+        renderAccountSwitcher();
+        break;
+      case 'login':
+        loginWithAccount(id);
+        break;
+      case 'logout':
+        logoutAccount();
+        break;
+      case 'main':
+        setMainAccount(id);
+        break;
+      case 'edit':
+        accountEditing = id;
+        accountPendingDelete = null;
+        renderAccountSwitcher();
+        break;
+      case 'cancelEdit':
+        accountEditing = null;
+        renderAccountSwitcher();
+        break;
+      case 'saveName': {
+        const input = accountPopupRoot.querySelector(`[data-edit="${id}"]`);
+        renameAccount(id, input ? input.value : '');
+        break;
+      }
+      case 'verify':
+        setAccountMessage('驗證中…', '');
+        verifyAccount(id, false);
+        break;
+      case 'up':
+        moveAccount(id, -1);
+        break;
+      case 'down':
+        moveAccount(id, 1);
+        break;
+      case 'del':
+        accountPendingDelete = id;
+        accountEditing = null;
+        renderAccountSwitcher();
+        break;
+      case 'delYes':
+        removeAccount(id);
+        break;
+      case 'delNo':
+        accountPendingDelete = null;
+        renderAccountSwitcher();
+        break;
+      case 'add':
+        addAccount(accountPopupRoot.getElementById('newToken').value, accountPopupRoot.getElementById('newName').value);
+        break;
+      case 'saveCur':
+        addAccount(storedLoginToken(), accountPopupRoot.getElementById('newName').value);
+        break;
+    }
+  }
+
+  function onAccountKey(event) {
+    const input = event.target.closest && event.target.closest('[data-edit]');
+    if (input && event.key === 'Enter') renameAccount(input.dataset.edit, input.value);
+    if (input && event.key === 'Escape') {
+      accountEditing = null;
+      renderAccountSwitcher();
+    }
+    // 遊戲有全域快捷鍵，打字時不要傳出去
+    event.stopPropagation();
+  }
+
+  function installAccountSwitcher() {
+    document.addEventListener(
+      'click',
+      (event) => {
+        if (!accountPopupOpen) return;
+        const path = event.composedPath();
+        if ((accountButtonHost && path.includes(accountButtonHost)) || (accountPopupHost && path.includes(accountPopupHost))) return;
+        accountPopupOpen = false;
+        renderAccountSwitcher();
+      },
+      true,
+    );
+    window.addEventListener('resize', () => accountPopupOpen && placeAccountPopup());
+    window.addEventListener('scroll', () => accountPopupOpen && placeAccountPopup(), true);
+    // 別的分頁切了帳號（localStorage 的 token 是同一個瀏覽器共用的），這個分頁馬上暫停
+    window.addEventListener('storage', (event) => {
+      if (event.key === 'token' || event.key === null) syncLoginToken();
+    });
+    window.setInterval(() => {
+      ensureAccountButton();
+      syncLoginToken();
+    }, 700);
+    ensureAccountButton();
+    syncLoginToken();
   }
 
   // 關掉面板＝這個分頁不要用腳本：停掉執行、通知總覽拿掉卡片，之後監控迴圈、API 錄製、戰鬥處理都不再動作。
@@ -13154,6 +13894,10 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
   }
 
   function start(forgeMode = false) {
+    if (accountGuard.paused) {
+      setStatus(`副帳號「${accountGuard.name}」登入中，切回主帳號才會開始`);
+      return;
+    }
     const settings = readSettingsFromPanel();
     if (settings.assistModeEnabled) {
       setStatus('輔助模式開著，不會狩獵或鍛造（到「其他 → 提醒」取消勾選）');
@@ -13948,6 +14692,8 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     const originalFetch = window.fetch;
     const hookedFetch = function (...args) {
       const fromScript = scriptFetchActive;
+      // 副帳號登入中、或正在用別的帳號的 token 驗證：遊戲的請求原樣放行，什麼都不記（統計、金錢、角色都不分帳號）
+      if (accountGuard.paused || accountProbeActive) return originalFetch.apply(this, args);
       {
         const [lockInput, lockInit = {}] = args;
         const lockUrl = typeof lockInput === 'string' ? lockInput : lockInput instanceof URL ? lockInput.href : (lockInput && lockInput.url) || '';
@@ -14196,7 +14942,7 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     };
     const originalSetRequestHeader = XMLHttpRequest.prototype.setRequestHeader;
     XMLHttpRequest.prototype.setRequestHeader = function (name, value) {
-      if (String(name).toLowerCase() === 'token' && value) gameToken = String(value);
+      if (String(name).toLowerCase() === 'token' && value && !accountGuard.paused) gameToken = String(value);
       return originalSetRequestHeader.call(this, name, value);
     };
     XMLHttpRequest.prototype.send = function (body) {
@@ -24578,6 +25324,10 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
   }
 
   function startForgeRunner() {
+    if (accountGuard.paused) {
+      setStatus(`副帳號「${accountGuard.name}」登入中，切回主帳號才會開始`);
+      return;
+    }
     const settings = readSettingsFromPanel();
     if (settings.assistModeEnabled) {
       forgeLog('輔助模式開著，不會鍛造');
@@ -26247,6 +26997,10 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
   }
 
   function startPracticeRunner() {
+    if (accountGuard.paused) {
+      setStatus(`副帳號「${accountGuard.name}」登入中，切回主帳號才會開始`);
+      return;
+    }
     if (readSettingsFromPanel().assistModeEnabled) {
       practiceLog('輔助模式開著，不會修練');
       return;
@@ -26328,6 +27082,10 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
   }
 
   function startMiningRunner() {
+    if (accountGuard.paused) {
+      setStatus(`副帳號「${accountGuard.name}」登入中，切回主帳號才會開始`);
+      return;
+    }
     if (readSettingsFromPanel().assistModeEnabled) {
       miningLog('輔助模式開著，不會輔助挖礦');
       return;
@@ -28145,20 +28903,14 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
   } catch {
     // 讀不到就不自動開始
   }
-  if (resumeAfterReload) {
-    setStatus(`重新整理前在跑（${resumeAfterReload.replace('hunt', '打怪').replace('forge', '鍛造').replace('mine', '挖礦').replace('practice', '修練')}），5 秒後接著開始`);
-    backgroundTimer.setTimeout(() => {
-      const modes = resumeAfterReload.split(',');
-      if (modes.includes('hunt')) start(false);
-      if (modes.includes('forge')) start(true);
-      if (modes.includes('mine')) startMiningRunner();
-      if (modes.includes('practice')) startPracticeRunner();
-    }, 5000);
-  }
+  // 帳號切換：副帳號登入中就不接著跑，記到切回主帳號；主帳號就照「重新整理前在跑的」接著跑
+  installAccountSwitcher();
+  holdResumeForAccount(resumeAfterReload);
   // 每秒檢查血條、驗證框；同樣用背景計時器，分頁在背景時才不會變成一分鐘才檢查一次
   (function monitorLoop() {
     if (tabShutDown) return;
-    updateMonitors();
+    // 副帳號登入中不讀畫面（血條、戰鬥紀錄），免得把副帳號的戰鬥記進統計
+    if (!accountGuard.paused) updateMonitors();
     backgroundTimer.setTimeout(monitorLoop, 1000);
   })();
 })();
