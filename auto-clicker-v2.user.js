@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         愛吉吉
 // @namespace    local.auto-clicker
-// @version      6.59
+// @version      6.60
 // @description  原地狩獵，可輔助移動到目標關卡（含子區域與地形切換）；可鍛造；體力與血條低時輔助用道具補給；統計戰鬥傷害、治療、控制、擊殺
 // @match        https://myteam.swordgale.online/*
 // @grant        none
@@ -538,6 +538,10 @@
     bossLoopDoneArea: '',
     bossLoopDoneNumber: 1,
     bossLoopSerious: false,
+    // 探索地圖：「沼澤地、岩洞 38」一張張往上走，記每層能進的分岔
+    exploreEnabled: false,
+    exploreAreas: '',
+    exploreStopOnNew: true,
     growthEnabled: true,
     growthSyncEnabled: true,
     // 物品頁一鍵勾選：要勾的品質、類型、名稱（逗號分隔，由掃描出來的清單勾選）、勾或取消、每勾一個的間隔
@@ -1549,6 +1553,12 @@
       <div class="row"><span class="hint" style="flex:1">要從第 1 圈重新算可以清掉進度</span><button data-action="boss-loop-reset">清除刷王進度</button></div>
       <label class="row"><input data-field="bossLoopSerious" type="checkbox" style="flex:none;width:auto"> <b>認真模式</b>：刷王期間照經驗加倍模式的速度打</label>
       <div class="hint">冷卻結束後等多久、偶爾分心，用「主流程 → 經驗加倍模式」那組秒數；打怪不加低調模式的延遲和休息（含睡覺時段）、小號也不放慢。刷完圈數（或取消來回刷王）就回到平常速度，不會 1 小時自動取消。只影響這個帳號</div>
+      <hr style="border:none;border-top:1px solid #44444c;margin:10px 0">
+      <label class="row"><input data-field="exploreEnabled" type="checkbox" style="flex:none;width:auto"> <b>探索地圖</b>（找特殊分岔；要開「用 API 打怪」，打怪執行中才會動）</label>
+      <div class="row">地圖<input data-field="exploreAreas" placeholder="沼澤地、岩洞 38、黑暗山洞" style="flex:1;min-width:0"></div>
+      <label class="row"><input data-field="exploreStopOnNew" type="checkbox" style="flex:none;width:auto"> 看到新地圖就停在那層、跳提醒</label>
+      <div class="hint">照填的順序一張張從頭往上走（沿路每層都打，跟刷王一樣會補給、休息、避難），每層記下遊戲給的分岔；開始時還沒看過的地圖名稱標「（新）」。地圖名稱後面接數字＝走到那層就好；沒接數字＝走到遊戲說不能再前行，在那層多打 2 場確定到底。全部走完回到原本的目標。要找跟某張卡有關的路，先把那張卡編進隊伍再勾。走的時候目標層數會顯示 999，是「一直往上」的意思。不能跟來回刷王同時開</div>
+      <div data-role="explore-status" class="hint"></div>
     </div>
 
     <div data-tab="pause">
@@ -10521,6 +10531,8 @@
   function learnPlaceUntimed(data) {
     const info = data && (data.huntZone !== undefined ? data : data.huntInfo);
     if (!info || info.huntZone === undefined || info.huntZone === null) return;
+    // 要在學地點之前：學完新地圖名稱就算「看過」了
+    noteExplorePaths(info);
     const zone = Number(info.huntZone);
     const stage = Number(info.huntStage) || 0;
     const places = loadPlaces();
@@ -11115,6 +11127,7 @@
         state.clickCountA++;
         noteCheckinHunt();
         noteBossLoopTopHunt();
+        noteExploreHunt();
       }
       setStatus(
         type
@@ -12066,6 +12079,7 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
 
     if (apiHunt && trainStep(settings)) return;
     if (apiHunt && bossLoopStep(settings)) return;
+    if (apiHunt && exploreStep(settings)) return;
 
     if (!state.needRest) {
       // 還沒到目標關卡就先移動，不算進原地掛機的次數，到了才開始照常掛機
@@ -12416,6 +12430,195 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
       return retarget(area.name, top, run);
     }
     return false;
+  }
+
+  // 探索地圖：照刷王的方式只改移動目標，一張張地圖從頭往上走（沿路每層都打），
+  // 每層的 huntInfo.paths 就是這層能進的分岔；開始時還沒看過的地圖名稱＝新地圖。
+  // 沒填頂層就走到遊戲說不能再前行（canForward false），在那層多打幾場確定真的到底了才算走完
+  const EXPLORE_STATE_KEY = 'aijijiExplore';
+  const EXPLORE_NO_TOP = 999;
+  const EXPLORE_END_HUNTS = 2;
+
+  // 「沼澤地、岩洞 38、黑暗山洞」→ [{ name, top }]；top 0＝走到底
+  function parseExploreAreas(text) {
+    return String(text || '')
+      .split(/[、,，;；\n]+/)
+      .map((part) => part.trim())
+      .filter(Boolean)
+      .map((part) => {
+        const match = part.match(/^(.*?)\s*(\d+)?\s*(?:層|關)?$/);
+        return { name: match[1].trim(), top: Number(match[2]) || 0 };
+      })
+      .filter((area) => area.name);
+  }
+
+  function exploreLog(message) {
+    setStatus(`［探索］${message}`);
+    logItemUse(`［探索］${message}`);
+  }
+
+  function writeExploreState(run) {
+    writeJsonStorage(EXPLORE_STATE_KEY, run);
+    renderExploreStatus();
+  }
+
+  function exploreForkText(fork) {
+    return `${fork.from} →「${fork.name}」${fork.isNew ? '（新）' : ''}`;
+  }
+
+  function renderExploreStatus(settings = readSettingsFromPanel()) {
+    const element = panel.querySelector('[data-role="explore-status"]');
+    if (!element) return;
+    const run = readJsonStorage(EXPLORE_STATE_KEY, null);
+    const last = readJsonStorage(`${EXPLORE_STATE_KEY}Last`, null);
+    const forkList = (forks) =>
+      forks.length
+        ? forks.map((fork) => `<div style="color:${fork.isNew ? '#fbbf24' : 'inherit'}">${escapeHtml(exploreForkText(fork))}</div>`).join('')
+        : '<div>還沒看到分岔</div>';
+    if (!run) {
+      element.innerHTML = `${settings.exploreEnabled ? '<div>探索：等打怪開始後執行</div>' : ''}${
+        last ? `<div style="margin-top:4px"><b>上次探索</b>（${escapeHtml(new Date(last.endedAt).toLocaleString('zh-TW', { hour12: false }))}，${escapeHtml(last.result)}）</div>${forkList(last.forks)}` : ''
+      }`;
+      return;
+    }
+    const area = run.areas[run.index];
+    const goal = area ? `${area.name} ${area.top ? `${area.top} 層` : '走到底'}` : '';
+    const away = run.away && run.target ? `（目標被改走，等改回 ${run.target.area} ${run.target.stage} 層）` : '';
+    const ending = run.endCheck ? `（遊戲說不能再前行，在 ${run.endCheck.stage} 層多打幾場確認：${run.endCheck.hunts}/${EXPLORE_END_HUNTS}）` : '';
+    element.innerHTML = `<div>探索：第 ${run.index + 1}/${run.areas.length} 張，${escapeHtml(goal)}${escapeHtml(ending)}${escapeHtml(away)}</div>${forkList(run.forks)}`;
+  }
+
+  // 每個帶 huntInfo 的回應都會進來（學地點那裡），沿路經過的每層都記得到
+  function noteExplorePaths(info) {
+    const run = readJsonStorage(EXPLORE_STATE_KEY, null);
+    if (!run || !Array.isArray(run.known)) return;
+    const paths = Array.isArray(info.paths) ? info.paths.filter((forkPath) => forkPath && forkPath.zoneName) : [];
+    if (!paths.length) return;
+    const zone = Number(info.huntZone);
+    const stage = Number(info.huntStage) || 0;
+    const hereName = loadPlaces().zones[zone] || info.zoneName || `地圖 ${zone}`;
+    const from = `${hereName} ${stage}`;
+    let changed = false;
+    paths.forEach((forkPath) => {
+      const name = String(forkPath.zoneName);
+      if (run.forks.some((fork) => fork.from === from && fork.name === name)) return;
+      const isNew = !run.known.includes(name);
+      run.forks.push({ from, name, isNew, desc: String(forkPath.desc || '').slice(0, 80) });
+      changed = true;
+      if (!isNew) return;
+      const message = `發現新地圖！${from} 層可以進「${name}」${forkPath.desc ? `（${String(forkPath.desc).slice(0, 60)}）` : ''}`;
+      exploreLog(message);
+      showToast(message);
+      if (readSettingsFromPanel().exploreStopOnNew) run.stopAt = { area: hereName, stage, name };
+    });
+    if (changed) writeExploreState(run);
+  }
+
+  function noteExploreHunt() {
+    const run = readJsonStorage(EXPLORE_STATE_KEY, null);
+    if (!run || !run.endCheck) return;
+    if (bossLoopHere(run.areas[run.index].name) !== run.endCheck.stage) return;
+    run.endCheck.hunts++;
+    writeExploreState(run);
+  }
+
+  function finishExplore(run, result) {
+    const newOnes = run.forks.filter((fork) => fork.isNew);
+    writeJsonStorage(`${EXPLORE_STATE_KEY}Last`, { endedAt: Date.now(), result, forks: run.forks });
+    writeExploreState(null);
+    setPanelField('exploreEnabled', false);
+    exploreLog(`${result}：看到 ${run.forks.length} 個分岔${newOnes.length ? `，新地圖 ${newOnes.map((fork) => `${fork.from}→${fork.name}`).join('、')}` : '，沒有新地圖'}`);
+  }
+
+  // 回傳 true＝改了目標，已排好下一次 tick
+  function exploreStep(settings) {
+    const run = readJsonStorage(EXPLORE_STATE_KEY, null);
+    if (!settings.exploreEnabled) {
+      if (run) writeExploreState(null);
+      return false;
+    }
+    const training = readJsonStorage(TRAIN_STATE_KEY, null);
+    if (training && training.phase) return false;
+    const retarget = (areaName, stage, nextRun, enabled = true) => {
+      if (nextRun) writeExploreState({ ...nextRun, target: { area: areaName, stage }, away: false });
+      setTrainTarget(areaName, stage, enabled);
+      state.timerId = planTick(() => tick(), 0);
+      return true;
+    };
+    if (settings.bossLoopEnabled) {
+      setPanelField('exploreEnabled', false);
+      writeExploreState(null);
+      exploreLog('來回刷王開著，兩個都會改移動目標，不能同時跑，已取消勾選探索');
+      return false;
+    }
+    if (!run) {
+      const configured = new Set(configuredAreas(settings).map((area) => area.name));
+      const areas = parseExploreAreas(settings.exploreAreas);
+      const missing = areas.filter((area) => !configured.has(area.name)).map((area) => area.name);
+      if (!areas.length || missing.length) {
+        setPanelField('exploreEnabled', false);
+        exploreLog(areas.length ? `區域表裡沒有「${missing.join('、')}」，已取消勾選` : '還沒填要探索的地圖，已取消勾選');
+        return false;
+      }
+      const first = areas[0];
+      exploreLog(`開始：${areas.map((area) => `${area.name}${area.top ? ` ${area.top} 層` : '（走到底）'}`).join('、')}`);
+      return retarget(first.name, first.top || EXPLORE_NO_TOP, {
+        areas,
+        index: 0,
+        known: Object.values(loadPlaces().zones),
+        forks: [],
+        original: { enabled: settings.stageEnabled, area: settings.stageTargetArea, number: settings.stageTargetNumber },
+      });
+    }
+    if (run.stopAt) {
+      const { area, stage, name } = run.stopAt;
+      finishExplore(run, `發現新地圖「${name}」，停在 ${area} ${stage} 層`);
+      alertUser(`［探索］發現新地圖！${area} ${stage} 層可以進「${name}」。已停在這層原地狩獵，可以自己進去看看`);
+      return retarget(area, stage);
+    }
+    if (run.target) {
+      const away = !settings.stageEnabled || settings.stageTargetArea !== run.target.area || Number(settings.stageTargetNumber) !== Number(run.target.stage);
+      if (away !== Boolean(run.away)) {
+        run.away = away;
+        if (away) run.awaySince = Date.now();
+        writeExploreState(run);
+        exploreLog(away ? `移動目標被改成「${settings.stageEnabled ? targetLabel(settings) : '不移動'}」（避難或手動），等改回來才繼續探索` : '目標改回來了，繼續探索');
+      }
+      if (away) {
+        if (bossLoopReturnPending(settings) || Date.now() - (Number(run.awaySince) || 0) < BOSS_LOOP_RECLAIM_MINUTES * 60000) return false;
+        exploreLog(`目標被改走超過 ${BOSS_LOOP_RECLAIM_MINUTES} 分鐘，改回 ${run.target.area} ${run.target.stage} 層繼續探索`);
+        return retarget(run.target.area, run.target.stage, run);
+      }
+    }
+    const area = run.areas[run.index];
+    const here = bossLoopHere(area.name);
+    if (!here) return false;
+    let done = area.top && here >= area.top;
+    if (!area.top) {
+      const canForward = state.huntInfo && state.huntInfo.canForward !== false;
+      if (canForward) {
+        // 多打幾場後又能走了（例如要先打贏），接著往上
+        if (run.endCheck) {
+          exploreLog(`${area.name} ${here} 層又可以前行了，繼續往上`);
+          return retarget(area.name, EXPLORE_NO_TOP, { ...run, endCheck: null });
+        }
+        return false;
+      }
+      if (!run.endCheck || run.endCheck.stage !== here) {
+        exploreLog(`${area.name} ${here} 層遊戲說不能再前行，先在這層打 ${EXPLORE_END_HUNTS} 場確認是不是到底`);
+        return retarget(area.name, here, { ...run, endCheck: { stage: here, hunts: 0 } });
+      }
+      done = run.endCheck.hunts >= EXPLORE_END_HUNTS;
+    }
+    if (!done) return false;
+    exploreLog(`${area.name} 走完（到 ${here} 層）`);
+    const next = run.areas[run.index + 1];
+    if (next) return retarget(next.name, next.top || EXPLORE_NO_TOP, { ...run, index: run.index + 1, endCheck: null });
+    finishExplore(run, '全部走完');
+    const { original } = run;
+    if (!original || !original.area) return false;
+    exploreLog(`回到原本的目標 ${original.area} ${original.number}`);
+    return retarget(original.area, original.number, null, original.enabled);
   }
 
   // 「直接移動回第 1 層」：大區在同一張圖裡也用 move/{編號} 跳回去，不一層層後退；
@@ -27407,6 +27610,10 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
       if (!event.target.checked) writeJsonStorage(BOSS_LOOP_STATE_KEY, null);
       renderBossLoopStatus();
     }
+    if (event.target.dataset.field === 'exploreEnabled') {
+      if (!event.target.checked) writeJsonStorage(EXPLORE_STATE_KEY, null);
+      renderExploreStatus();
+    }
     if (event.target.dataset.field === 'showAccountName') {
       renderAppName();
       applyTitlePrefix();
@@ -27603,6 +27810,7 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
   renderCardAlertHistory();
   renderTrainStatus();
   renderBossLoopStatus();
+  renderExploreStatus();
   // data-role 的欄位不會進設定的 change 處理，篩選道具要自己接
   panel.querySelector('[data-role="draw-item"]').addEventListener('change', renderDrawStats);
   panel.querySelector('[data-role="loot-period"]').addEventListener('change', renderLootLedger);
