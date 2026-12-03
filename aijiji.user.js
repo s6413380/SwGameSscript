@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         愛吉吉
 // @namespace    local.auto-clicker
-// @version      6.60
+// @version      6.61
 // @description  原地狩獵，可輔助移動到目標關卡（含子區域與地形切換）；可鍛造；體力與血條低時輔助用道具補給；統計戰鬥傷害、治療、控制、擊殺
 // @match        https://myteam.swordgale.online/*
 // @grant        none
@@ -486,6 +486,7 @@
     crashReloadEnabled: true,
     combatEnabled: true,
     skillDexEnabled: true,
+    mapEventsEnabled: true,
     combatKeyword: '戰鬥過程',
     combatSelector: '',
     huntExcludedHeroIds: '',
@@ -1656,6 +1657,12 @@
         <div class="row"><button data-action="skill-dex-export" title="整本圖鑑存成檔案，傳給朋友用「匯入」打開">匯出圖鑑檔</button><button data-action="skill-dex-import" title="打開朋友傳來的圖鑑檔">匯入</button><input data-role="skill-dex-import" type="file" accept=".json,application/json" style="display:none"><button data-action="reset-skill-dex">清空技能圖鑑</button></div>
         <div class="hint">分享：角色旁邊的「分享」把那個角色的招式整理成文字複製起來，可以直接貼到聊天室；「匯出圖鑑檔」整本存成檔案，朋友按「匯入」就看得到（同名角色會問要不要取代）。每招底下的「最近戰報」是最近 10 場有放這招的戰報號碼，點了在新分頁開遊戲的戰報頁（滑鼠移上去看時間、放幾次、傷害）</div>
         <div class="hint">次數＝這招一共放了幾次；「平均每場」＝總次數 ÷ 場數（0.3＝大約每 10 場放 3 次，可能是同一場放好幾次）；「N/M 場有放」＝M 場裡有幾場至少放過一次（這欄從 v5.57 開始記）。效果括號是「出這招時有這個效果」的比例，◯＝人名、N＝數字。滑鼠移到那一列看一次完整的戰報範例</div>
+      </details>
+      <label class="row"><input data-field="mapEventsEnabled" type="checkbox" style="flex:none;width:auto"> 記地圖事件（戰報裡的紅字、紫字事件）</label>
+      <details data-role="map-events-box" style="margin-top:6px"><summary><b>🗺 地圖事件</b>（每張地圖出過哪些紅字、紫字事件）</summary>
+        <div data-role="map-events"></div>
+        <div class="row"><button data-action="reset-map-events">清空地圖事件</button></div>
+        <div class="hint">記的是戰報裡沒縮排的紅字、紫字行；紅字的命中要害、擊倒、角色出手，紫字的掉寶、撿錢不算。◯＝人名、N＝數字，同一種事件合在一起。次數底下的百分比＝這張圖每打 100 場大概碰到幾次；層數括號＝在那一層打的場數裡碰到的比例。號碼點了開遊戲的戰報頁。認錯的按「刪除」。用 API 打怪或遊戲自己打的都會記</div>
       </details>
       <div class="hint">控制＝讓敵人陷入異常（燒傷、害怕降攻…）的次數；擊殺＝補最後一刀的人；爆擊＝命中要害的比例；回血／回體＝恢復生命值／體力的量，算在施放的人身上</div>
     </div>
@@ -7041,6 +7048,7 @@
       checkHeroConditions(heroes, settings);
     }
     if (settings.combatEnabled || settings.skillDexEnabled) recordBattleFromApi(data.report, settings);
+    if (settings.mapEventsEnabled) noticeMapEvents(data.report, data.huntInfo);
     recordLootLedger('hunt', data.report);
     if (data.report) {
       pageReport.hunt = { report: data.report, at: Date.now() };
@@ -10184,6 +10192,158 @@
     skillDex = { since: Date.now(), heroes: {}, seen: skillDex.seen };
     saveSkillDex();
     renderSkillDex();
+  }
+
+  // 地圖事件：戰報裡沒縮排的紅字（s: 'critical'）、紫字（s: 'lucky'）行，按地圖記次數、出現在哪幾層、最近幾場的戰報號碼。
+  // 紅字也用在命中要害、擊倒，紫字也用在掉寶、撿錢，這些不算事件；行首是戰鬥中的人名的紅字是出手，也不算。
+  // 人名換成◯、數字換成 N，同一種事件才合得起來
+  const MAP_EVENTS_KEY = 'aijijiMapEvents';
+  const MAP_EVENTS_SEEN_LIMIT = 300;
+  const MAP_EVENTS_TAG_LIMIT = 100;
+  const MAP_EVENTS_RECENT_LIMIT = 5;
+  const MAP_EVENTS_LOG_LIMIT = 100;
+  const MAP_EVENT_COLORS = { critical: { label: '紅', color: '#f87171' }, lucky: { label: '紫', color: '#c084fc' } };
+  let mapEvents = loadMapEvents();
+
+  function loadMapEvents() {
+    try {
+      const saved = JSON.parse(localStorage.getItem(MAP_EVENTS_KEY) || 'null');
+      if (saved && saved.zones) return saved;
+    } catch {
+      // 讀不到就從頭記
+    }
+    return { since: Date.now(), zones: {}, seen: [], log: [] };
+  }
+
+  function saveMapEvents() {
+    try {
+      localStorage.setItem(MAP_EVENTS_KEY, JSON.stringify(mapEvents));
+    } catch {
+      // 存不了只是重新整理後歸零
+    }
+  }
+
+  // 一場戰報裡的事件行：[{ style, line, tag }]，同一種一場只算一次
+  function mapEventsOfReport(report) {
+    const names = ['a', 'b']
+      .flatMap((side) => (Array.isArray(report[side]) ? report[side].map((fighter) => fighter && fighter.name) : []))
+      .filter(Boolean)
+      .sort((first, second) => second.length - first.length);
+    const found = new Map();
+    report.messages.forEach((message) => {
+      const line = String(message.m || '').trim();
+      if (!line || message.indent || !MAP_EVENT_COLORS[message.s]) return;
+      if (message.s === 'lucky' && LOOT_LINE_PATTERN.test(line)) return;
+      if (message.s === 'critical' && (names.some((name) => line.startsWith(name)) || /命中要害|擊倒|擊殺|倒下了|死亡/.test(line))) return;
+      let tag = line;
+      names.forEach((name) => (tag = tag.split(name).join('◯')));
+      tag = tag.replace(/\d[\d,.]*/g, 'N').replace(/\s+/g, '');
+      if (tag && !found.has(`${message.s}|${tag}`)) found.set(`${message.s}|${tag}`, { style: message.s, line, tag });
+    });
+    return [...found.values()];
+  }
+
+  function recordMapEvents(report, huntInfo) {
+    if (!report || !Array.isArray(report.messages) || !huntInfo) return false;
+    const id = report.id === undefined ? null : String(report.id);
+    if (id !== null && mapEvents.seen.includes(id)) return false;
+    const zoneName = huntInfo.zoneName || loadPlaces().zones[Number(huntInfo.huntZone)] || `地圖 ${huntInfo.huntZone}`;
+    const stage = Number(report.stage) || Number(huntInfo.huntStage) || 0;
+    const zone = mapEvents.zones[zoneName] || (mapEvents.zones[zoneName] = { battles: 0, stageBattles: {}, events: {} });
+    zone.battles++;
+    zone.stageBattles[stage] = (zone.stageBattles[stage] || 0) + 1;
+    const at = Date.parse(report.time) || Date.now();
+    mapEventsOfReport(report).forEach(({ style, line, tag }) => {
+      const key = `${style}|${tag}`;
+      if (!zone.events[key] && Object.keys(zone.events).length >= MAP_EVENTS_TAG_LIMIT) return;
+      const event = zone.events[key] || (zone.events[key] = { style, tag, count: 0, stages: {}, sample: line, recent: [] });
+      event.count++;
+      event.stages[stage] = (event.stages[stage] || 0) + 1;
+      event.sample = line;
+      if (id !== null) event.recent = [{ report: id, at, stage }, ...event.recent].slice(0, MAP_EVENTS_RECENT_LIMIT);
+      mapEvents.log = [{ at, zone: zoneName, stage, style, line, report: id }, ...mapEvents.log].slice(0, MAP_EVENTS_LOG_LIMIT);
+    });
+    if (id !== null) mapEvents.seen = [id, ...mapEvents.seen].slice(0, MAP_EVENTS_SEEN_LIMIT);
+    return true;
+  }
+
+  function noticeMapEvents(report, huntInfo) {
+    try {
+      if (!recordMapEvents(report, huntInfo)) return;
+      saveStatsLater(saveMapEvents);
+      const box = panel.querySelector('[data-role="map-events-box"]');
+      if (box && box.open) renderMapEvents();
+    } catch {
+      // 認不出來不影響其他統計
+    }
+  }
+
+  function mapEventReportLink(report) {
+    return report === null || report === undefined
+      ? ''
+      : `<a href="/reports/${encodeURIComponent(report)}" target="_blank" rel="noopener" style="color:#93c5fd">#${escapeHtml(report)}</a>`;
+  }
+
+  function mapEventColorDot(style) {
+    const color = MAP_EVENT_COLORS[style] || { label: '?', color: '#ccc' };
+    return `<b style="color:${color.color}">${color.label}</b>`;
+  }
+
+  let mapEventsOpen = new Set();
+
+  function renderMapEvents() {
+    const container = panel.querySelector('[data-role="map-events"]');
+    if (!container) return;
+    if (container.querySelector('details')) mapEventsOpen = new Set(Array.from(container.querySelectorAll('details[open]')).map((details) => details.dataset.mapEventsOpen));
+    const zones = Object.entries(mapEvents.zones).filter(([, zone]) => zone.battles);
+    if (!zones.length) {
+      container.innerHTML = '<div class="hint">還沒有資料：用 API 打幾場（要勾「記地圖事件」）就會出現</div>';
+      return;
+    }
+    const timeText = (at) => new Date(at).toLocaleString('zh-TW', { hour12: false, month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+    const zoneHtml = zones
+      .sort(([first], [second]) => first.localeCompare(second, 'zh-Hant'))
+      .map(([name, zone]) => {
+        const events = Object.entries(zone.events).sort(([, first], [, second]) => second.count - first.count);
+        const countOf = (style) => events.filter(([, event]) => event.style === style).reduce((sum, [, event]) => sum + event.count, 0);
+        const rows = events
+          .map(([key, event]) => {
+            const stages = Object.entries(event.stages)
+              .sort(([, first], [, second]) => second - first)
+              .slice(0, 6)
+              .map(([stage, count]) => `${stage} 層×${count}<span style="color:${SKILL_DEX_DIM}">（${percentText(count, zone.stageBattles[stage] || count)}）</span>`)
+              .join('、');
+            const recent = event.recent.map((battle) => `<span title="${escapeHtml(`${timeText(battle.at)}，${battle.stage} 層`)}">${mapEventReportLink(battle.report)}</span>`).join(' ');
+            return `<tr title="${escapeHtml(event.sample)}"><td>${mapEventColorDot(event.style)}</td><td>${escapeHtml(event.tag)}<br><button data-action="map-events-delete" data-zone="${escapeHtml(name)}" data-key="${escapeHtml(key)}" style="padding:0 6px;font-size:11px" title="不是事件（例如出手、掉寶被誤記）就刪掉">刪除</button></td>
+              <td style="white-space:nowrap">${event.count} 次<br><span style="color:${SKILL_DEX_DIM}">${percentText(event.count, zone.battles)}</span></td><td>${stages}${recent ? `<br><span style="color:${SKILL_DEX_DIM}">最近：</span>${recent}` : ''}</td></tr>`;
+          })
+          .join('');
+        const key = `zone:${name}`;
+        return `<details data-map-events-open="${escapeHtml(key)}" ${mapEventsOpen.has(key) ? 'open' : ''}><summary><b>${escapeHtml(name)}</b>（${zone.battles} 場，紅 ${countOf('critical')}、紫 ${countOf('lucky')}）</summary>
+          ${rows ? `<table class="combat"><tr><th></th><th>事件</th><th>次數</th><th>哪幾層、最近戰報</th></tr>${rows}</table>` : '<div class="hint">這張圖還沒看到事件</div>'}</details>`;
+      })
+      .join('');
+    const logKey = 'log';
+    const log = mapEvents.log
+      .slice(0, 30)
+      .map((entry) => `<div>${mapEventColorDot(entry.style)} <span style="color:${SKILL_DEX_DIM}">${escapeHtml(timeText(entry.at))} ${escapeHtml(entry.zone)} ${entry.stage} 層</span> ${mapEventReportLink(entry.report)}<br>${escapeHtml(entry.line)}</div>`)
+      .join('');
+    container.innerHTML = `${zoneHtml}<details data-map-events-open="${logKey}" ${mapEventsOpen.has(logKey) ? 'open' : ''}><summary><b>最近的事件</b>（${mapEvents.log.length} 筆，顯示最新 30 筆）</summary>${log || '<div class="hint">還沒有</div>'}</details>`;
+  }
+
+  function deleteMapEvent(zoneName, key) {
+    const zone = mapEvents.zones[zoneName];
+    if (!zone || !zone.events[key] || !window.confirm(`要從「${zoneName}」刪掉這個事件嗎？\n${zone.events[key].tag}`)) return;
+    delete zone.events[key];
+    saveMapEvents();
+    renderMapEvents();
+  }
+
+  function resetMapEvents() {
+    if (!window.confirm('要清空地圖事件紀錄嗎？')) return;
+    mapEvents = { since: Date.now(), zones: {}, seen: mapEvents.seen, log: [] };
+    saveMapEvents();
+    renderMapEvents();
   }
 
   function formatPercents(percents) {
@@ -13461,6 +13621,10 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
       importSettings(panel.querySelector('[data-role="import-text"]').value);
     } else if (action === 'reset-combat') {
       resetCombatStats();
+    } else if (action === 'reset-map-events') {
+      resetMapEvents();
+    } else if (action === 'map-events-delete') {
+      deleteMapEvent(event.target.dataset.zone, event.target.dataset.key);
     } else if (action === 'reset-skill-dex') {
       resetSkillDex();
     } else if (action === 'skill-dex-delete') {
@@ -27803,6 +27967,9 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
   renderCombatStats();
   seedSkillDex();
   renderSkillDex();
+  panel.querySelector('[data-role="map-events-box"]').addEventListener('toggle', (event) => {
+    if (event.currentTarget.open) renderMapEvents();
+  });
   panel.querySelector('[data-role="skill-dex-box"]').addEventListener('toggle', (event) => {
     if (event.currentTarget.open && skillDexRenderPending) renderSkillDex();
   });
