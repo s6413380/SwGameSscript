@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         愛吉吉
 // @namespace    local.auto-clicker
-// @version      6.66
+// @version      6.67
 // @description  原地狩獵，可輔助移動到目標關卡（含子區域與地形切換）；可鍛造；體力與血條低時輔助用道具補給；統計戰鬥傷害、治療、控制、擊殺
 // @match        https://myteam.swordgale.online/*
 // @grant        none
@@ -8550,6 +8550,113 @@
     return true;
   }
 
+  // ---- 挖礦小號：用切號換過去後，把在挖的角色收掉、送回同一個礦場（這個分頁換的才做，別的分頁跟著換帳號不做，免得重複收） ----
+  // 小號的資料不進愛吉吉的統計（設定、紀錄都不分帳號），請求繞過攔截器；遊戲換發的 token 照樣存回去
+  const MINING_ALT_PENDING_KEY = 'aijijiMiningAltPending';
+  const MINING_ALT_START_DELAY_MILLISECONDS = 4000;
+  const miningAlt = { busy: false };
+
+  async function altAccountRequest(path, method = 'GET') {
+    const token = storedLoginToken();
+    let pending;
+    accountProbeActive = true;
+    try {
+      pending = window.fetch(path, { method, credentials: 'same-origin', cache: 'no-store', headers: { token } });
+    } finally {
+      accountProbeActive = false;
+    }
+    const response = await pending;
+    const fresh = response.headers.get('token');
+    if (fresh && fresh !== token && tokenUid(fresh) === tokenUid(token)) localStorage.setItem('token', fresh);
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(data.message || `伺服器回應 ${response.status}`);
+    return data;
+  }
+
+  function saveMiningAltResult(uid, text, sites) {
+    const list = loadAccounts();
+    const account = list.find((item) => item.uid === uid);
+    if (!account) return;
+    account.lastMining = { at: Date.now(), text };
+    if (sites) account.miningSites = sites;
+    saveAccounts(list);
+    renderAccountSwitcher();
+  }
+
+  // 在挖的收掉再進同一個礦場；收過還閒著、上次記得在哪挖的也送回去。挖不到 3 分鐘的先不動（收了沒東西）
+  async function collectAndRemine(account) {
+    const heroes = (await altAccountRequest(HEROES_API)).heroes || [];
+    const sites = { ...(account.miningSites || {}) };
+    const now = Date.now();
+    const collected = [];
+    const sent = [];
+    const failed = [];
+    for (const hero of heroes) {
+      const mining = hero.actionState === 4;
+      const site = Number(mining ? hero.actionTarget : sites[hero.id]) || 0;
+      if (!site || (!mining && hero.actionState !== 0)) continue;
+      if (mining && actionMinutes(hero, now) < MINING_MIN_MINUTES) continue;
+      try {
+        if (mining) {
+          await altAccountRequest(`${HEROES_API}/${hero.id}/completeAction`, 'POST');
+          collected.push(hero.name);
+          await wait(randomGap(1000, 3000));
+        }
+        if (hero.perished || Number(hero.hp) <= 0) {
+          failed.push(`${hero.name}倒下`);
+          continue;
+        }
+        await altAccountRequest(`${HEROES_API}/${hero.id}/mining/${site}`, 'POST');
+        sites[hero.id] = site;
+        sent.push(`${hero.name}→${MINING_SITES[site] || site}`);
+        await wait(randomGap(1000, 3000));
+      } catch (error) {
+        failed.push(`${hero.name}：${error.message}`);
+      }
+    }
+    const parts = [collected.length ? `收礦 ${collected.length} 人` : '沒有可收的', sent.length ? `進礦場：${sent.join('、')}` : '', failed.length ? `沒成功：${failed.join('、')}` : ''];
+    return { text: parts.filter(Boolean).join('；'), sites };
+  }
+
+  function runMiningAltIfPending() {
+    let pendingUid = '';
+    try {
+      pendingUid = sessionStorage.getItem(MINING_ALT_PENDING_KEY) || '';
+      sessionStorage.removeItem(MINING_ALT_PENDING_KEY);
+    } catch {
+      return;
+    }
+    const uid = tokenUid(storedLoginToken());
+    const account = loadAccounts().find((item) => item.uid === uid);
+    if (!pendingUid || pendingUid !== uid || !account || account.kind !== 'mining' || miningAlt.busy) return;
+    miningAlt.busy = true;
+    setStatus(`挖礦小號「${account.name}」：準備收礦`);
+    backgroundTimer.setTimeout(() => {
+      collectAndRemine(account)
+        .then(({ text, sites }) => {
+          setStatus(`挖礦小號「${account.name}」：${text}`);
+          saveMiningAltResult(uid, text, sites);
+        })
+        .catch((error) => {
+          setStatus(`挖礦小號「${account.name}」收礦失敗（${error.message}）`);
+          saveMiningAltResult(uid, `失敗：${error.message}`);
+        })
+        .finally(() => {
+          miningAlt.busy = false;
+        });
+    }, MINING_ALT_START_DELAY_MILLISECONDS);
+  }
+
+  function toggleMiningAccount(id) {
+    const list = loadAccounts();
+    const account = list.find((item) => item.id === id);
+    if (!account) return;
+    if (account.kind === 'mining') delete account.kind;
+    else account.kind = 'mining';
+    saveAccounts(list);
+    setAccountMessage(account.kind === 'mining' ? `「${account.name}」設為挖礦小號：切過去會收礦、再進同一個礦場` : `「${account.name}」不再是挖礦小號`, 'ok');
+  }
+
   // ---- 帳號清單操作 ----
   let accountMessage = '';
   let accountMessageType = '';
@@ -8643,6 +8750,11 @@
       return;
     }
     setActiveAccountId(id);
+    try {
+      if (account.kind === 'mining') sessionStorage.setItem(MINING_ALT_PENDING_KEY, account.uid || tokenUid(account.token));
+    } catch {
+      // 記不住就這次不收礦
+    }
     location.href = '/heroes';
   }
 
@@ -8801,6 +8913,7 @@
   .badge { font-size: 11px; padding: 0 5px; border: 1px solid; border-radius: 4px; white-space: nowrap; }
   .badge.cur { color: #fbbf24; border-color: #fbbf24; }
   .badge.main { color: #6ee7b7; border-color: #6ee7b7; }
+  .badge.mine { color: #93c5fd; border-color: #93c5fd; }
   .badge.bad { color: #f87171; border-color: #f87171; }
   .badge.warn { color: #fb923c; border-color: #fb923c; }
   .meta { color: #a8a29e; font-size: 12px; margin-top: 2px; }
@@ -8885,6 +8998,7 @@
     const days = account.exp ? Math.floor((account.exp * 1000 - now) / 86400000) : null;
     const badges =
       (isMain ? '<span class="badge main">★主帳號</span>' : '') +
+      (account.kind === 'mining' ? '<span class="badge mine">⛏挖礦小號</span>' : '') +
       (isCurrent ? '<span class="badge cur">目前登入</span>' : '') +
       (expired ? '<span class="badge bad">已過期</span>' : account.invalid ? '<span class="badge bad">token 失效</span>' : days != null && days < 3 ? '<span class="badge warn">快過期</span>' : '');
     const who = [account.who || '', account.money != null ? '$' + Number(account.money).toLocaleString() : ''].filter(Boolean).join('・');
@@ -8902,6 +9016,7 @@
         <button data-act="edit" data-id="${account.id}">改名稱</button>
         <button data-act="verify" data-id="${account.id}">驗證</button>
         ${isMain ? '' : `<button data-act="main" data-id="${account.id}">設為主帳號</button>`}
+        ${isMain ? '' : `<button data-act="mining" data-id="${account.id}">${account.kind === 'mining' ? '取消挖礦小號' : '挖礦小號'}</button>`}
         <span class="sp"></span>
         <button data-act="up" data-id="${account.id}" ${index === 0 ? 'disabled' : ''} title="上移">↑</button>
         <button data-act="down" data-id="${account.id}" ${index === list.length - 1 ? 'disabled' : ''} title="下移">↓</button>
@@ -8910,6 +9025,7 @@
       <div class="row1">${nameHtml}</div>
       ${who ? `<div class="meta">${accountEscape(who)}</div>` : ''}
       <div class="meta">${accountEscape(checked)}</div>
+      ${account.kind === 'mining' && account.lastMining ? `<div class="meta">上次收礦 ${accountTime(account.lastMining.at)}：${accountEscape(account.lastMining.text)}</div>` : ''}
       <div class="acts">${actions}</div></div>`;
   }
 
@@ -9002,6 +9118,9 @@
         break;
       case 'main':
         setMainAccount(id);
+        break;
+      case 'mining':
+        toggleMiningAccount(id);
         break;
       case 'edit':
         accountEditing = id;
@@ -28948,6 +29067,7 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
   // 帳號切換：副帳號登入中就不接著跑，記到切回主帳號；主帳號就照「重新整理前在跑的」接著跑
   installAccountSwitcher();
   holdResumeForAccount(resumeAfterReload);
+  runMiningAltIfPending();
   // 每秒檢查血條、驗證框；同樣用背景計時器，分頁在背景時才不會變成一分鐘才檢查一次
   (function monitorLoop() {
     if (tabShutDown) return;
