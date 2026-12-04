@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         愛吉吉
 // @namespace    local.auto-clicker
-// @version      6.68
+// @version      6.69
 // @description  原地狩獵，可輔助移動到目標關卡（含子區域與地形切換）；可鍛造；體力與血條低時輔助用道具補給；統計戰鬥傷害、治療、控制、擊殺
 // @match        https://myteam.swordgale.online/*
 // @grant        none
@@ -8592,7 +8592,39 @@
       sp: config.sp !== false,
       hp: Boolean(config.hp),
       potions: String(config.potions || ''),
+      cure: config.cure !== false,
     };
+  }
+
+  // 進礦場前看異常（中毒、燒傷…）：照挖礦頁的「異常吃藥對照表」吃藥（藥名跟帳號無關，共用一份），挖礦頁勾了不理會的不管。
+  // 解不掉的這次不進礦場，帶著異常挖可能出事
+  async function cureAltConditions(hero, config, inventory, notes) {
+    if (!config.cure) return { hero, left: [] };
+    const settings = readSettingsFromPanel();
+    const rules = miningCureRules(settings);
+    const ignored = miningIgnoredConditions(settings);
+    const blocking = (current) => heroConditions(current).filter((condition) => !ignored.includes(condition.name));
+    const readStatuses = async () => (await altAccountRequest(`${HEROES_API}/${hero.id}/statuses`)).statuses || [];
+    let current = { ...hero, statuses: await readStatuses() };
+    const used = [];
+    for (let count = 0; count < miningCureMaxUses(settings) && blocking(current).length; count++) {
+      const wanted = blocking(current).map((condition) => cureItemName(rules, condition)).filter(Boolean);
+      if (!wanted.length) break;
+      if (!inventory.items) inventory.items = (await altAccountRequest(ITEMS_API)).items || [];
+      const item = wanted.map((name) => inventory.items.find((candidate) => candidate.available > 0 && String(candidate.name).includes(name))).find(Boolean);
+      if (!item) {
+        notes.push(`${hero.name}沒有${[...new Set(wanted)].join('、')}`);
+        break;
+      }
+      await wait(randomGap(800, 2000));
+      const reply = await altAccountRequest(`${ITEMS_API}/${item.id}/use`, 'POST', { quantity: 1, heroId: hero.id });
+      item.available--;
+      used.push(item.name);
+      const statuses = reply.heroStatuses !== undefined ? reply.heroStatuses : await readStatuses();
+      current = { ...current, ...(reply.hero || {}), statuses };
+    }
+    if (used.length) notes.push(`${hero.name}吃了 ${used.join('、')}`);
+    return { hero: current, left: blocking(current).map((condition) => `${condition.level}${condition.name}`) };
   }
 
   const splitNames = (text) =>
@@ -8638,7 +8670,9 @@
 
   async function enterAltMine(hero, site, config, inventory, notes) {
     if (hero.perished || Number(hero.hp) <= 0) throw new Error('倒下');
-    const ready = await drinkAltPotions(hero, config, inventory, notes);
+    const cure = await cureAltConditions(hero, config, inventory, notes);
+    if (cure.left.length) throw new Error(`還有${cure.left.join('、')}，這次不進礦場`);
+    const ready = await drinkAltPotions(cure.hero, config, inventory, notes);
     await altAccountRequest(`${HEROES_API}/${hero.id}/mining/${site}`, 'POST');
     await wait(randomGap(1000, 3000));
     return ready;
@@ -8739,6 +8773,7 @@
       sp: field('sp').checked,
       hp: field('hp').checked,
       potions: splitNames(field('potions').value).join('、'),
+      cure: field('cure').checked,
     };
     saveAccounts(list);
     accountMiningEditing = null;
@@ -8751,6 +8786,7 @@
     return `<div class="cfg">
       <label>工頭（角色名字，「、」分隔）：每次先收同礦場的其他人，再收工頭、補藥後馬上進回同一個礦場</label>
       <input data-cfg="foremen" data-id="${id}" value="${accountEscape(config.foremen)}" placeholder="例如：老王、阿土">
+      <label class="chk"><input type="checkbox" data-cfg="cure" data-id="${id}" ${config.cure ? 'checked' : ''}> 進礦場前解異常（中毒、燒傷…，藥照挖礦頁的「異常吃藥對照表」；解不掉的不進）</label>
       <label class="chk"><input type="checkbox" data-cfg="sp" data-id="${id}" ${config.sp ? 'checked' : ''}> 進礦場前喝體力藥水補滿體力</label>
       <label class="chk"><input type="checkbox" data-cfg="hp" data-id="${id}" ${config.hp ? 'checked' : ''}> 進礦場前也補滿 HP</label>
       <label>只用這些藥（名字，「、」分隔；空白＝背包裡能回的都可以，挑最不浪費的）</label>
@@ -8761,7 +8797,7 @@
 
   function miningConfigSummary(account) {
     const config = miningAltConfig(account);
-    return [config.foremen ? `工頭 ${config.foremen}` : '沒設工頭', config.sp || config.hp ? `進場前補滿${[config.sp ? '體力' : '', config.hp ? 'HP' : ''].filter(Boolean).join('、')}` : '進場前不喝藥'].join('・');
+    return [config.foremen ? `工頭 ${config.foremen}` : '沒設工頭', config.sp || config.hp ? `進場前補滿${[config.sp ? '體力' : '', config.hp ? 'HP' : ''].filter(Boolean).join('、')}` : '進場前不喝藥', config.cure ? '解異常' : ''].filter(Boolean).join('・');
   }
 
   function toggleMiningAccount(id) {
