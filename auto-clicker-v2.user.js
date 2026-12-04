@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         愛吉吉
 // @namespace    local.auto-clicker
-// @version      6.69
+// @version      6.70
 // @description  原地狩獵，可輔助移動到目標關卡（含子區域與地形切換）；可鍛造；體力與血條低時輔助用道具補給；統計戰鬥傷害、治療、控制、擊殺
 // @match        https://myteam.swordgale.online/*
 // @grant        none
@@ -11228,13 +11228,15 @@
 
   // 地圖事件：戰報裡沒縮排的紅字（s: 'critical'）、紫字（s: 'lucky'）行，按地圖記次數、出現在哪幾層、最近幾場的戰報號碼。
   // 紅字也用在命中要害、擊倒，紫字也用在掉寶、撿錢，這些不算事件；行首是戰鬥中的人名的紅字是出手，也不算。
-  // 人名換成◯、數字換成 N，同一種事件才合得起來
+  // 人名換成「我方」「敵方」、數字換成 N，同一種事件才合得起來。
+  // 分邊看誰起頭：行首是我方角色＝我方（角色特性、技能），行首是敵人或行內提到敵人＝敵方，其他（我方只是被波及）＝地圖本身
   const MAP_EVENTS_KEY = 'aijijiMapEvents';
   const MAP_EVENTS_SEEN_LIMIT = 300;
   const MAP_EVENTS_TAG_LIMIT = 100;
   const MAP_EVENTS_RECENT_LIMIT = 5;
   const MAP_EVENTS_LOG_LIMIT = 100;
   const MAP_EVENT_COLORS = { critical: { label: '紅', color: '#f87171' }, lucky: { label: '紫', color: '#c084fc' } };
+  const MAP_EVENT_SIDES = { map: '地圖事件', enemy: '敵方', ours: '我方', old: '舊紀錄（還沒分我方敵方）' };
   let mapEvents = loadMapEvents();
 
   function loadMapEvents() {
@@ -11255,22 +11257,36 @@
     }
   }
 
-  // 一場戰報裡的事件行：[{ style, line, tag }]，同一種一場只算一次
+  function fighterNames(report, side) {
+    return (Array.isArray(report[side]) ? report[side].map((fighter) => fighter && fighter.name) : []).filter(Boolean);
+  }
+
+  function mapEventSide(line, ours, enemies) {
+    const actor = (list) => list.find((name) => line.startsWith(name));
+    if (actor(ours)) return { side: 'ours', actor: actor(ours) };
+    if (actor(enemies) || enemies.some((name) => line.includes(name))) return { side: 'enemy', actor: '' };
+    return { side: 'map', actor: '' };
+  }
+
+  // 一場戰報裡的事件行：[{ style, line, tag, side, actor }]，同一種一場只算一次
   function mapEventsOfReport(report) {
-    const names = ['a', 'b']
-      .flatMap((side) => (Array.isArray(report[side]) ? report[side].map((fighter) => fighter && fighter.name) : []))
-      .filter(Boolean)
-      .sort((first, second) => second.length - first.length);
+    const byLength = (first, second) => second.length - first.length;
+    const ours = fighterNames(report, 'a').sort(byLength);
+    const enemies = fighterNames(report, 'b').sort(byLength);
+    const names = [...ours, ...enemies].sort(byLength);
+    const ourSet = new Set(ours);
     const found = new Map();
     report.messages.forEach((message) => {
       const line = String(message.m || '').trim();
       if (!line || message.indent || !MAP_EVENT_COLORS[message.s]) return;
       if (message.s === 'lucky' && LOOT_LINE_PATTERN.test(line)) return;
       if (message.s === 'critical' && (names.some((name) => line.startsWith(name)) || /命中要害|擊倒|擊殺|倒下了|死亡/.test(line))) return;
+      const { side, actor } = mapEventSide(line, ours, enemies);
       let tag = line;
-      names.forEach((name) => (tag = tag.split(name).join('◯')));
-      tag = tag.replace(/\d[\d,.]*/g, 'N').replace(/\s+/g, '');
-      if (tag && !found.has(`${message.s}|${tag}`)) found.set(`${message.s}|${tag}`, { style: message.s, line, tag });
+      names.forEach((name) => (tag = tag.split(name).join(ourSet.has(name) ? '\u0000' : '\u0001')));
+      tag = tag.replace(/\d[\d,.]*/g, 'N').replace(/\s+/g, '').replaceAll('\u0000', '我方').replaceAll('\u0001', '敵方');
+      const key = `${side}|${message.s}|${tag}`;
+      if (tag && !found.has(key)) found.set(key, { style: message.s, line, tag, side, actor });
     });
     return [...found.values()];
   }
@@ -11285,15 +11301,16 @@
     zone.battles++;
     zone.stageBattles[stage] = (zone.stageBattles[stage] || 0) + 1;
     const at = Date.parse(report.time) || Date.now();
-    mapEventsOfReport(report).forEach(({ style, line, tag }) => {
-      const key = `${style}|${tag}`;
+    mapEventsOfReport(report).forEach(({ style, line, tag, side, actor }) => {
+      const key = `${side}|${style}|${tag}`;
       if (!zone.events[key] && Object.keys(zone.events).length >= MAP_EVENTS_TAG_LIMIT) return;
-      const event = zone.events[key] || (zone.events[key] = { style, tag, count: 0, stages: {}, sample: line, recent: [] });
+      const event = zone.events[key] || (zone.events[key] = { style, tag, side, count: 0, stages: {}, sample: line, recent: [] });
       event.count++;
+      if (actor) event.actors = { ...(event.actors || {}), [actor]: ((event.actors || {})[actor] || 0) + 1 };
       event.stages[stage] = (event.stages[stage] || 0) + 1;
       event.sample = line;
       if (id !== null) event.recent = [{ report: id, at, stage }, ...event.recent].slice(0, MAP_EVENTS_RECENT_LIMIT);
-      mapEvents.log = [{ at, zone: zoneName, stage, style, line, report: id }, ...mapEvents.log].slice(0, MAP_EVENTS_LOG_LIMIT);
+      mapEvents.log = [{ at, zone: zoneName, stage, style, side, line, report: id }, ...mapEvents.log].slice(0, MAP_EVENTS_LOG_LIMIT);
     });
     if (id !== null) mapEvents.seen = [id, ...mapEvents.seen].slice(0, MAP_EVENTS_SEEN_LIMIT);
     return true;
@@ -11321,12 +11338,21 @@
     return `<b style="color:${color.color}">${color.label}</b>`;
   }
 
+  function mapEventSideLabel(side) {
+    return side === 'ours' ? '<span style="color:#4ade80">我</span>' : side === 'enemy' ? '<span style="color:#fb923c">敵</span>' : side === 'map' ? '' : '<span style="color:#9ca3af">舊</span>';
+  }
+
   let mapEventsOpen = new Set();
 
   function renderMapEvents() {
     const container = panel.querySelector('[data-role="map-events"]');
     if (!container) return;
-    if (container.querySelector('details')) mapEventsOpen = new Set(Array.from(container.querySelectorAll('details[open]')).map((details) => details.dataset.mapEventsOpen));
+    if (container.querySelector('details'))
+      mapEventsOpen = new Set(
+        Array.from(container.querySelectorAll('details'))
+          .map((details) => (details.dataset.mapEventsDefault === 'open' ? (details.open ? '' : `${details.dataset.mapEventsOpen}:closed`) : details.open ? details.dataset.mapEventsOpen : ''))
+          .filter(Boolean),
+      );
     const zones = Object.entries(mapEvents.zones).filter(([, zone]) => zone.battles);
     if (!zones.length) {
       container.innerHTML = '<div class="hint">還沒有資料：用 API 打幾場（要勾「記地圖事件」）就會出現</div>';
@@ -11338,27 +11364,41 @@
       .map(([name, zone]) => {
         const events = Object.entries(zone.events).sort(([, first], [, second]) => second.count - first.count);
         const countOf = (style) => events.filter(([, event]) => event.style === style).reduce((sum, [, event]) => sum + event.count, 0);
-        const rows = events
-          .map(([key, event]) => {
+        const rowHtml = ([key, event]) => {
             const stages = Object.entries(event.stages)
               .sort(([, first], [, second]) => second - first)
               .slice(0, 6)
               .map(([stage, count]) => `${stage} 層×${count}<span style="color:${SKILL_DEX_DIM}">（${percentText(count, zone.stageBattles[stage] || count)}）</span>`)
               .join('、');
             const recent = event.recent.map((battle) => `<span title="${escapeHtml(`${timeText(battle.at)}，${battle.stage} 層`)}">${mapEventReportLink(battle.report)}</span>`).join(' ');
-            return `<tr title="${escapeHtml(event.sample)}"><td>${mapEventColorDot(event.style)}</td><td>${escapeHtml(event.tag)}<br><button data-action="map-events-delete" data-zone="${escapeHtml(name)}" data-key="${escapeHtml(key)}" style="padding:0 6px;font-size:11px" title="不是事件（例如出手、掉寶被誤記）就刪掉">刪除</button></td>
+            const actors = Object.entries(event.actors || {})
+              .sort(([, first], [, second]) => second - first)
+              .map(([actor, count]) => `${escapeHtml(actor)}×${count}`)
+              .join('、');
+            return `<tr title="${escapeHtml(event.sample)}"><td>${mapEventColorDot(event.style)}</td><td>${escapeHtml(event.tag)}${actors ? `<br><span style="color:${SKILL_DEX_DIM}">誰觸發：</span>${actors}` : ''}<br><button data-action="map-events-delete" data-zone="${escapeHtml(name)}" data-key="${escapeHtml(key)}" style="padding:0 6px;font-size:11px" title="不是事件（例如出手、掉寶被誤記）就刪掉">刪除</button></td>
               <td style="white-space:nowrap">${event.count} 次<br><span style="color:${SKILL_DEX_DIM}">${percentText(event.count, zone.battles)}</span></td><td>${stages}${recent ? `<br><span style="color:${SKILL_DEX_DIM}">最近：</span>${recent}` : ''}</td></tr>`;
+        };
+        const key = `zone:${name}`;
+        // 地圖、敵方直接展開；我方多半是自己角色的特性，先收起來；分邊以前記的放最後
+        const groups = Object.keys(MAP_EVENT_SIDES)
+          .map((side) => {
+            const list = events.filter(([, event]) => (event.side || 'old') === side);
+            if (!list.length) return '';
+            const total = list.reduce((sum, [, event]) => sum + event.count, 0);
+            const table = `<table class="combat"><tr><th></th><th>事件</th><th>次數</th><th>哪幾層、最近戰報</th></tr>${list.map(rowHtml).join('')}</table>`;
+            const groupKey = `${key}:${side}`;
+            const open = side === 'map' || side === 'enemy' ? !mapEventsOpen.has(`${groupKey}:closed`) : mapEventsOpen.has(groupKey);
+            return `<details data-map-events-open="${escapeHtml(groupKey)}" data-map-events-default="${side === 'map' || side === 'enemy' ? 'open' : 'closed'}" ${open ? 'open' : ''} style="margin-left:8px"><summary>${MAP_EVENT_SIDES[side]}（${list.length} 種，${total} 次）</summary>${table}</details>`;
           })
           .join('');
-        const key = `zone:${name}`;
         return `<details data-map-events-open="${escapeHtml(key)}" ${mapEventsOpen.has(key) ? 'open' : ''}><summary><b>${escapeHtml(name)}</b>（${zone.battles} 場，紅 ${countOf('critical')}、紫 ${countOf('lucky')}）</summary>
-          ${rows ? `<table class="combat"><tr><th></th><th>事件</th><th>次數</th><th>哪幾層、最近戰報</th></tr>${rows}</table>` : '<div class="hint">這張圖還沒看到事件</div>'}</details>`;
+          ${groups || '<div class="hint">這張圖還沒看到事件</div>'}</details>`;
       })
       .join('');
     const logKey = 'log';
     const log = mapEvents.log
       .slice(0, 30)
-      .map((entry) => `<div>${mapEventColorDot(entry.style)} <span style="color:${SKILL_DEX_DIM}">${escapeHtml(timeText(entry.at))} ${escapeHtml(entry.zone)} ${entry.stage} 層</span> ${mapEventReportLink(entry.report)}<br>${escapeHtml(entry.line)}</div>`)
+      .map((entry) => `<div>${mapEventColorDot(entry.style)}${mapEventSideLabel(entry.side)} <span style="color:${SKILL_DEX_DIM}">${escapeHtml(timeText(entry.at))} ${escapeHtml(entry.zone)} ${entry.stage} 層</span> ${mapEventReportLink(entry.report)}<br>${escapeHtml(entry.line)}</div>`)
       .join('');
     container.innerHTML = `${zoneHtml}<details data-map-events-open="${logKey}" ${mapEventsOpen.has(logKey) ? 'open' : ''}><summary><b>最近的事件</b>（${mapEvents.log.length} 筆，顯示最新 30 筆）</summary>${log || '<div class="hint">還沒有</div>'}</details>`;
   }
