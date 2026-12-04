@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         愛吉吉
 // @namespace    local.auto-clicker
-// @version      6.67
+// @version      6.68
 // @description  原地狩獵，可輔助移動到目標關卡（含子區域與地形切換）；可鍛造；體力與血條低時輔助用道具補給；統計戰鬥傷害、治療、控制、擊殺
 // @match        https://myteam.swordgale.online/*
 // @grant        none
@@ -8556,12 +8556,13 @@
   const MINING_ALT_START_DELAY_MILLISECONDS = 4000;
   const miningAlt = { busy: false };
 
-  async function altAccountRequest(path, method = 'GET') {
+  async function altAccountRequest(path, method = 'GET', body = null) {
     const token = storedLoginToken();
     let pending;
     accountProbeActive = true;
     try {
-      pending = window.fetch(path, { method, credentials: 'same-origin', cache: 'no-store', headers: { token } });
+      const headers = body ? { token, 'Content-Type': 'application/json' } : { token };
+      pending = window.fetch(path, { method, credentials: 'same-origin', cache: 'no-store', headers, ...(body ? { body: JSON.stringify(body) } : {}) });
     } finally {
       accountProbeActive = false;
     }
@@ -8583,38 +8584,119 @@
     renderAccountSwitcher();
   }
 
-  // 在挖的收掉再進同一個礦場；收過還閒著、上次記得在哪挖的也送回去。挖不到 3 分鐘的先不動（收了沒東西）
+  // 每個挖礦小號自己的設定（存在帳號那筆裡）：foremen＝工頭名字，sp／hp＝進礦場前補滿，potions＝只用這些名字的藥（空白＝能回的都可以）
+  function miningAltConfig(account) {
+    const config = account.miningConfig || {};
+    return {
+      foremen: String(config.foremen || ''),
+      sp: config.sp !== false,
+      hp: Boolean(config.hp),
+      potions: String(config.potions || ''),
+    };
+  }
+
+  const splitNames = (text) =>
+    String(text || '')
+      .split(/[,，、\s]+/)
+      .map((name) => name.trim())
+      .filter(Boolean);
+
+  // 進礦場前把體力（和 HP）喝滿：挑最不浪費的藥，一次一瓶，最多 10 瓶；喝不到也照樣進
+  async function drinkAltPotions(hero, config, inventory, notes) {
+    const kinds = [config.sp ? 'sp' : '', config.hp ? 'hp' : ''].filter(Boolean);
+    const names = splitNames(config.potions);
+    let current = hero;
+    for (const kind of kinds) {
+      const supply = MINING_SUPPLIES[kind];
+      const target = Number(current[supply.full]) || 0;
+      const used = [];
+      for (let count = 0; count < 10 && Number(current[supply.field]) < target; count++) {
+        if (!inventory.items) inventory.items = (await altAccountRequest(ITEMS_API)).items || [];
+        const gap = target - Number(current[supply.field]);
+        const fitting = inventory.items.filter((item) => item[supply.heal] / 2 <= gap);
+        const item = pickMiningPotion(fitting, supply, names, current);
+        if (!item) {
+          if (!used.length) notes.push(`${hero.name}沒有合用的${supply.item}`);
+          break;
+        }
+        await wait(randomGap(800, 2000));
+        const result = await altAccountRequest(`${ITEMS_API}/${item.id}/use`, 'POST', { quantity: 1, heroId: hero.id });
+        item.available--;
+        current = { ...current, ...(result.hero || { [supply.field]: Math.min(target, Number(current[supply.field]) + item[supply.heal]) }) };
+        used.push(item.name);
+      }
+      if (used.length) notes.push(`${hero.name}喝了 ${used.length} 瓶${supply.label === 'HP' ? '補血' : '體力藥水'}`);
+    }
+    return current;
+  }
+
+  async function collectAltHero(hero) {
+    const reply = await altAccountRequest(`${HEROES_API}/${hero.id}/completeAction`, 'POST');
+    await wait(randomGap(1000, 3000));
+    return { ...hero, ...(reply.hero || {}), actionState: reply.hero ? reply.hero.actionState : 0 };
+  }
+
+  async function enterAltMine(hero, site, config, inventory, notes) {
+    if (hero.perished || Number(hero.hp) <= 0) throw new Error('倒下');
+    const ready = await drinkAltPotions(hero, config, inventory, notes);
+    await altAccountRequest(`${HEROES_API}/${hero.id}/mining/${site}`, 'POST');
+    await wait(randomGap(1000, 3000));
+    return ready;
+  }
+
+  // 一個礦場一個礦場做：工頭在裡面時先收其他人；再收工頭、喝藥、馬上進去（工頭幾乎一直在礦場裡，又不會放到死）；
+  // 最後其他人喝藥再進去。挖不到 3 分鐘的先不動（收了沒東西）；閒著但上次記得在哪挖的也送回去
   async function collectAndRemine(account) {
+    const config = miningAltConfig(account);
+    const foremanNames = new Set(splitNames(config.foremen));
     const heroes = (await altAccountRequest(HEROES_API)).heroes || [];
     const sites = { ...(account.miningSites || {}) };
     const now = Date.now();
+    const inventory = { items: null };
+    const notes = [];
     const collected = [];
     const sent = [];
     const failed = [];
-    for (const hero of heroes) {
-      const mining = hero.actionState === 4;
-      const site = Number(mining ? hero.actionTarget : sites[hero.id]) || 0;
-      if (!site || (!mining && hero.actionState !== 0)) continue;
-      if (mining && actionMinutes(hero, now) < MINING_MIN_MINUTES) continue;
+    const siteOf = (hero) => Number(hero.actionState === 4 ? hero.actionTarget : hero.actionState === 0 ? sites[hero.id] : 0) || 0;
+    const ready = (hero) => hero.actionState !== 4 || actionMinutes(hero, now) >= MINING_MIN_MINUTES;
+    const tryHero = async (hero, action) => {
       try {
-        if (mining) {
-          await altAccountRequest(`${HEROES_API}/${hero.id}/completeAction`, 'POST');
-          collected.push(hero.name);
-          await wait(randomGap(1000, 3000));
-        }
-        if (hero.perished || Number(hero.hp) <= 0) {
-          failed.push(`${hero.name}倒下`);
-          continue;
-        }
-        await altAccountRequest(`${HEROES_API}/${hero.id}/mining/${site}`, 'POST');
-        sites[hero.id] = site;
-        sent.push(`${hero.name}→${MINING_SITES[site] || site}`);
-        await wait(randomGap(1000, 3000));
+        await action();
       } catch (error) {
         failed.push(`${hero.name}：${error.message}`);
       }
+    };
+    for (const site of [...new Set(heroes.map(siteOf).filter(Boolean))]) {
+      const here = heroes.filter((hero) => siteOf(hero) === site && ready(hero));
+      const foremen = here.filter((hero) => foremanNames.has(hero.name));
+      const workers = here.filter((hero) => !foremanNames.has(hero.name));
+      const siteName = MINING_SITES[site] || site;
+      for (const worker of workers.filter((hero) => hero.actionState === 4)) {
+        await tryHero(worker, async () => {
+          Object.assign(worker, await collectAltHero(worker));
+          collected.push(worker.name);
+        });
+      }
+      for (const foreman of foremen) {
+        await tryHero(foreman, async () => {
+          if (foreman.actionState === 4) {
+            Object.assign(foreman, await collectAltHero(foreman));
+            collected.push(`工頭${foreman.name}`);
+          }
+          await enterAltMine(foreman, site, config, inventory, notes);
+          sites[foreman.id] = site;
+          sent.push(`工頭${foreman.name}→${siteName}`);
+        });
+      }
+      for (const worker of workers) {
+        await tryHero(worker, async () => {
+          await enterAltMine(worker, site, config, inventory, notes);
+          sites[worker.id] = site;
+          sent.push(`${worker.name}→${siteName}`);
+        });
+      }
     }
-    const parts = [collected.length ? `收礦 ${collected.length} 人` : '沒有可收的', sent.length ? `進礦場：${sent.join('、')}` : '', failed.length ? `沒成功：${failed.join('、')}` : ''];
+    const parts = [collected.length ? `收礦 ${collected.length} 人` : '沒有可收的', sent.length ? `進礦場：${sent.join('、')}` : '', notes.join('、'), failed.length ? `沒成功：${failed.join('、')}` : ''];
     return { text: parts.filter(Boolean).join('；'), sites };
   }
 
@@ -8645,6 +8727,41 @@
           miningAlt.busy = false;
         });
     }, MINING_ALT_START_DELAY_MILLISECONDS);
+  }
+
+  function saveMiningAltConfig(id) {
+    const list = loadAccounts();
+    const account = list.find((item) => item.id === id);
+    if (!account) return;
+    const field = (name) => accountPopupRoot.querySelector(`[data-cfg="${name}"][data-id="${id}"]`);
+    account.miningConfig = {
+      foremen: splitNames(field('foremen').value).join('、'),
+      sp: field('sp').checked,
+      hp: field('hp').checked,
+      potions: splitNames(field('potions').value).join('、'),
+    };
+    saveAccounts(list);
+    accountMiningEditing = null;
+    setAccountMessage(`「${account.name}」的挖礦設定已儲存`, 'ok');
+  }
+
+  function miningConfigHtml(account) {
+    const config = miningAltConfig(account);
+    const id = account.id;
+    return `<div class="cfg">
+      <label>工頭（角色名字，「、」分隔）：每次先收同礦場的其他人，再收工頭、補藥後馬上進回同一個礦場</label>
+      <input data-cfg="foremen" data-id="${id}" value="${accountEscape(config.foremen)}" placeholder="例如：老王、阿土">
+      <label class="chk"><input type="checkbox" data-cfg="sp" data-id="${id}" ${config.sp ? 'checked' : ''}> 進礦場前喝體力藥水補滿體力</label>
+      <label class="chk"><input type="checkbox" data-cfg="hp" data-id="${id}" ${config.hp ? 'checked' : ''}> 進礦場前也補滿 HP</label>
+      <label>只用這些藥（名字，「、」分隔；空白＝背包裡能回的都可以，挑最不浪費的）</label>
+      <input data-cfg="potions" data-id="${id}" value="${accountEscape(config.potions)}" placeholder="例如：體力藥水、大體力藥水">
+      <div class="acts"><button class="pri" data-act="saveCfg" data-id="${id}">儲存挖礦設定</button><button data-act="cancelCfg">取消</button></div>
+    </div>`;
+  }
+
+  function miningConfigSummary(account) {
+    const config = miningAltConfig(account);
+    return [config.foremen ? `工頭 ${config.foremen}` : '沒設工頭', config.sp || config.hp ? `進場前補滿${[config.sp ? '體力' : '', config.hp ? 'HP' : ''].filter(Boolean).join('、')}` : '進場前不喝藥'].join('・');
   }
 
   function toggleMiningAccount(id) {
@@ -8872,6 +8989,7 @@
   let accountPopupOpen = false;
   let accountEditing = null;
   let accountPendingDelete = null;
+  let accountMiningEditing = null;
   let accountButtonFloating = false;
   const accountEscape = (text) => String(text == null ? '' : text).replace(/[&<>"']/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
   const accountDate = (milliseconds) => {
@@ -8922,6 +9040,10 @@
   input, textarea { width: 100%; font: inherit; color: #fff; background: #0c0a09; border: 1px solid #57534e; border-radius: 5px; padding: 5px 7px; outline: none; }
   input:focus, textarea:focus { border-color: #f59e0b; }
   textarea { height: 58px; resize: vertical; font-family: ui-monospace, Consolas, monospace; font-size: 11px; word-break: break-all; }
+  .cfg { width: 100%; }
+  .cfg label { display: block; color: #a8a29e; font-size: 12px; margin: 6px 0 3px; }
+  .cfg label.chk { color: #e7e5e4; }
+  .cfg label.chk input { width: auto; margin-right: 4px; }
   .add { border-top: 1px solid #44403c; padding: 10px 12px 12px; }
   .add .t { color: #fbbf24; font-weight: 700; margin-bottom: 6px; }
   .add label { display: block; color: #a8a29e; font-size: 12px; margin: 6px 0 3px; }
@@ -9008,7 +9130,8 @@
         ? `<input data-edit="${account.id}" value="${accountEscape(account.name)}" maxlength="40">`
         : `<span class="name" title="${accountEscape(account.name)}">${accountEscape(account.name)}</span>${badges}`;
     let actions;
-    if (accountEditing === account.id) actions = `<button class="pri" data-act="saveName" data-id="${account.id}">儲存名稱</button><button data-act="cancelEdit">取消</button>`;
+    if (accountMiningEditing === account.id) actions = miningConfigHtml(account);
+    else if (accountEditing === account.id) actions = `<button class="pri" data-act="saveName" data-id="${account.id}">儲存名稱</button><button data-act="cancelEdit">取消</button>`;
     else if (accountPendingDelete === account.id)
       actions = `<span style="color:#f87171;font-size:12px;align-self:center">確定刪除？</span><button class="danger" data-act="delYes" data-id="${account.id}">刪除</button><button data-act="delNo">取消</button>`;
     else
@@ -9017,6 +9140,7 @@
         <button data-act="verify" data-id="${account.id}">驗證</button>
         ${isMain ? '' : `<button data-act="main" data-id="${account.id}">設為主帳號</button>`}
         ${isMain ? '' : `<button data-act="mining" data-id="${account.id}">${account.kind === 'mining' ? '取消挖礦小號' : '挖礦小號'}</button>`}
+        ${account.kind === 'mining' ? `<button data-act="editCfg" data-id="${account.id}">挖礦設定</button>` : ''}
         <span class="sp"></span>
         <button data-act="up" data-id="${account.id}" ${index === 0 ? 'disabled' : ''} title="上移">↑</button>
         <button data-act="down" data-id="${account.id}" ${index === list.length - 1 ? 'disabled' : ''} title="下移">↓</button>
@@ -9025,6 +9149,7 @@
       <div class="row1">${nameHtml}</div>
       ${who ? `<div class="meta">${accountEscape(who)}</div>` : ''}
       <div class="meta">${accountEscape(checked)}</div>
+      ${account.kind === 'mining' ? `<div class="meta">⛏ ${accountEscape(miningConfigSummary(account))}</div>` : ''}
       ${account.kind === 'mining' && account.lastMining ? `<div class="meta">上次收礦 ${accountTime(account.lastMining.at)}：${accountEscape(account.lastMining.text)}</div>` : ''}
       <div class="acts">${actions}</div></div>`;
   }
@@ -9103,6 +9228,7 @@
         accountPopupOpen = !accountPopupOpen;
         accountMessage = '';
         accountEditing = null;
+        accountMiningEditing = null;
         accountPendingDelete = null;
         renderAccountSwitcher();
         break;
@@ -9121,6 +9247,19 @@
         break;
       case 'mining':
         toggleMiningAccount(id);
+        break;
+      case 'editCfg':
+        accountMiningEditing = id;
+        accountEditing = null;
+        accountPendingDelete = null;
+        renderAccountSwitcher();
+        break;
+      case 'saveCfg':
+        saveMiningAltConfig(id);
+        break;
+      case 'cancelCfg':
+        accountMiningEditing = null;
+        renderAccountSwitcher();
         break;
       case 'edit':
         accountEditing = id;
