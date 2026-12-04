@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         愛吉吉
 // @namespace    local.auto-clicker
-// @version      6.70
+// @version      6.71
 // @description  原地狩獵，可輔助移動到目標關卡（含子區域與地形切換）；可鍛造；體力與血條低時輔助用道具補給；統計戰鬥傷害、治療、控制、擊殺
 // @match        https://myteam.swordgale.online/*
 // @grant        none
@@ -7019,6 +7019,7 @@
             applyEquipmentChanges(detail.equipmentChanges);
             if (state.equipments.length) state.equipmentsAt = Date.now();
           }
+          if (detail) recordSkillDexFromEvent(detail.report);
         }
       }
     } catch {
@@ -7030,6 +7031,19 @@
       } catch {
         // 已經釋放
       }
+    }
+  }
+
+  // 自己按的那場推播也會送一次，圖鑑用戰報號碼擋重複
+  function recordSkillDexFromEvent(report) {
+    if (!report || !Array.isArray(report.messages) || !readSettingsFromPanel().skillDexEnabled) return;
+    try {
+      if (recordSkillDex(report)) {
+        saveStatsLater(saveSkillDex);
+        renderSkillDexLater();
+      }
+    } catch {
+      // 認不出來不影響其他功能
     }
   }
 
@@ -11004,6 +11018,47 @@
     return `${indented && indented[index] ? '　' : ''}${lines[index]}`;
   }
 
+  // 同一張卡的招式一樣，玩家取的名字各不相同，所以圖鑑以卡片種類（戰報角色的 type）為主；
+  // 種類讀不到（舊戰報、讀畫面來的）才退回用名字
+  function skillDexFighters(report) {
+    const ownId = dashboard.profile && String(dashboard.profile.id);
+    const fighters = new Map();
+    (Array.isArray(report.a) ? report.a : []).forEach((fighter) => {
+      if (!fighter || !fighter.name) return;
+      const owner = fighter.ownerId === undefined || !ownId ? '' : String(fighter.ownerId) === ownId ? 'me' : 'mate';
+      fighters.set(fighter.name, { type: fighter.type || fighter.name, owner });
+    });
+    return fighters;
+  }
+
+  // 6.71 以前用角色名字記，看到同名角色時併進它的種類；別人分享匯入的不併，名字可能撞到
+  function mergeSkillDexHero(target, source) {
+    ['battles', 'trackedBattles'].forEach((field) => (target[field] = (target[field] || 0) + (source[field] || 0)));
+    Object.entries(source.skills || {}).forEach(([skill, from]) => {
+      const to = target.skills[skill];
+      if (!to) {
+        target.skills[skill] = from;
+        return;
+      }
+      ['casts', 'damage', 'hits', 'crits', 'kills', 'hpHeal', 'spHeal', 'castBattles'].forEach((field) => (to[field] = (to[field] || 0) + (from[field] || 0)));
+      to.maxDamage = Math.max(to.maxDamage || 0, from.maxDamage || 0);
+      Object.entries(from.effects || {}).forEach(([tag, count]) => (to.effects[tag] = (to.effects[tag] || 0) + count));
+      if ((from.sample || []).length > (to.sample || []).length) to.sample = from.sample;
+      to.recent = [...(to.recent || []), ...(from.recent || [])].sort((first, second) => second.at - first.at).slice(0, SKILL_DEX_RECENT_LIMIT);
+    });
+  }
+
+  function adoptOldSkillDexNames(fighters) {
+    fighters.forEach(({ type }, name) => {
+      const old = skillDex.heroes[name];
+      if (name === type || !old || old.importedAt || old.names) return;
+      const target = skillDex.heroes[type] || (skillDex.heroes[type] = { battles: 0, skills: {} });
+      mergeSkillDexHero(target, old);
+      target.names = { ...(target.names || {}), [name]: { ...((target.names || {})[name] || { count: 0, owner: '' }) } };
+      delete skillDex.heroes[name];
+    });
+  }
+
   function recordSkillDex(report, input = null, splitOnce = null) {
     if (!report || !Array.isArray(report.messages)) return false;
     const id = report.id === undefined ? null : String(report.id);
@@ -11014,9 +11069,24 @@
     // 召喚物（戰馬7、戰馬9…）不在戰報的 a 方名單，只是召喚它的人那招的效果，不當成角色記招式
     const realHeroes = new Set(sides.party);
     const uses = realHeroes.size ? split.uses.filter((use) => realHeroes.has(use.actor)) : split.uses;
+    const fighters = skillDexFighters(report);
+    adoptOldSkillDexNames(fighters);
+    const dexKey = (name) => (fighters.get(name) || { type: name }).type;
     const present = new Set([...sides.party, ...uses.map((use) => use.actor)]);
+    const counted = new Set();
     present.forEach((name) => {
-      const hero = skillDex.heroes[name] || (skillDex.heroes[name] = { battles: 0, skills: {} });
+      const key = dexKey(name);
+      const hero = skillDex.heroes[key] || (skillDex.heroes[key] = { battles: 0, skills: {} });
+      const fighter = fighters.get(name);
+      if (fighter && fighter.type !== name) {
+        hero.names = hero.names || {};
+        const seen = hero.names[name] || (hero.names[name] = { count: 0, owner: '' });
+        seen.count++;
+        if (fighter.owner) seen.owner = fighter.owner;
+      }
+      // 自己和隊友帶同一種卡時，這場對這種卡只算一場
+      if (counted.has(key)) return;
+      counted.add(key);
       hero.battles++;
       hero.trackedBattles = (hero.trackedBattles || 0) + 1;
     });
@@ -11024,12 +11094,13 @@
     const thisBattle = new Map();
     uses.forEach((use) => {
       const effects = skillUseEffects(use, otherNames, damaged);
-      const hero = skillDex.heroes[use.actor];
+      const heroKey = dexKey(use.actor);
+      const hero = skillDex.heroes[heroKey];
       const entry =
         hero.skills[use.skill] ||
         (hero.skills[use.skill] = { casts: 0, damage: 0, hits: 0, crits: 0, kills: 0, maxDamage: 0, hpHeal: 0, spHeal: 0, effects: {}, sample: [] });
       entry.casts++;
-      const key = `${use.actor}\n${use.skill}`;
+      const key = `${heroKey}\n${use.skill}`;
       // 舊資料沒有這欄，從開始記的那場起算（trackedBattles 也是同時開始數）
       if (!thisBattle.has(key)) {
         thisBattle.set(key, { entry, damage: 0, casts: 0 });
@@ -11089,6 +11160,13 @@
     return `<div style="margin-top:3px;font-size:11px"><span style="color:${SKILL_DEX_DIM}">最近戰報：</span>${links}</div>`;
   }
 
+  function skillDexNamesText(hero) {
+    const names = Object.entries(hero.names || {}).sort(([, first], [, second]) => (second.count || 0) - (first.count || 0));
+    if (!names.length) return '';
+    const label = ([name, seen]) => (seen.owner === 'mate' ? `隊友的${name}` : name);
+    return names.slice(0, 6).map(label).join('、') + (names.length > 6 ? ` 等 ${names.length} 隻` : '');
+  }
+
   function renderSkillDex() {
     skillDexRenderPending = false;
     const container = panel.querySelector('[data-role="skill-dex"]');
@@ -11120,7 +11198,9 @@
           .join('');
         const imported = hero.importedAt ? `<span style="color:${SKILL_DEX_DIM}" title="從別人分享的圖鑑檔匯入">（匯入 ${escapeHtml(new Date(hero.importedAt).toLocaleDateString('zh-TW'))}）</span>` : '';
         const key = `hero:${name}`;
-        return `<details data-skill-dex-open="${escapeHtml(key)}" ${skillDexOpen.has(key) ? 'open' : ''}><summary><b>${escapeHtml(name)}</b>（${Object.keys(hero.skills).length} 招，${hero.battles} 場）${imported}<button data-action="skill-dex-share" data-name="${escapeHtml(name)}" style="margin-left:6px;padding:0 6px" title="把這個角色的招式整理成文字，複製起來貼給朋友">分享</button><button data-action="skill-dex-delete" data-name="${escapeHtml(name)}" style="margin-left:6px;padding:0 6px" title="刪掉這一筆（例如召喚物、幸運事件被誤記成角色）">刪除</button></summary>
+        const names = skillDexNamesText(hero);
+        const mates = Object.values(hero.names || {}).some((seen) => seen.owner === 'mate');
+        return `<details data-skill-dex-open="${escapeHtml(key)}" ${skillDexOpen.has(key) ? 'open' : ''}><summary><b>${escapeHtml(name)}</b>（${Object.keys(hero.skills).length} 招，${hero.battles} 場）${mates ? '<span style="color:#60a5fa">含隊友</span>' : ''}${imported}${names ? `<br><span style="color:${SKILL_DEX_DIM};font-size:11px">${escapeHtml(names)}</span>` : ''}<button data-action="skill-dex-share" data-name="${escapeHtml(name)}" style="margin-left:6px;padding:0 6px" title="把這個角色的招式整理成文字，複製起來貼給朋友">分享</button><button data-action="skill-dex-delete" data-name="${escapeHtml(name)}" style="margin-left:6px;padding:0 6px" title="刪掉這一筆（例如召喚物、幸運事件被誤記成角色）">刪除</button></summary>
           <table class="combat"><tr><th>技能</th><th>次數</th><th>效果</th></tr>${rows}</table></details>`;
       })
       .join('');
@@ -11167,7 +11247,8 @@
           .filter(Boolean)
           .join('\n');
       });
-    return [`【愛吉吉技能圖鑑】${name}（記了 ${hero.battles} 場）`, ...skills, '◯＝人名、N＝數字'].join('\n');
+    const names = skillDexNamesText(hero);
+    return [`【愛吉吉技能圖鑑】${name}（記了 ${hero.battles} 場${names ? `，看過：${names}` : ''}）`, ...skills, '◯＝人名、N＝數字'].join('\n');
   }
 
   function exportSkillDexFile() {
