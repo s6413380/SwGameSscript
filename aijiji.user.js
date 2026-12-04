@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         愛吉吉
 // @namespace    local.auto-clicker
-// @version      6.71
+// @version      6.72
 // @description  原地狩獵，可輔助移動到目標關卡（含子區域與地形切換）；可鍛造；體力與血條低時輔助用道具補給；統計戰鬥傷害、治療、控制、擊殺
 // @match        https://myteam.swordgale.online/*
 // @grant        none
@@ -2344,6 +2344,14 @@
     const hint = event.target.closest('.hint.fold');
     if (!hint || event.target.closest('button, input, select, a, label')) return;
     hint.classList.toggle('open');
+  });
+
+  // 圖鑑、地圖事件的戰報號碼：直接點用遊戲自己的路由換頁（不重新載入整個網站）；Ctrl／中鍵照樣開新分頁
+  panel.addEventListener('click', (event) => {
+    const link = event.target.closest('a[data-game-report]');
+    if (!link || event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    goToReportDetail(link.dataset.gameReport);
   });
 
   const alertDialog = document.createElement('div');
@@ -11155,7 +11163,7 @@
     const recent = entry.recent || [];
     if (!recent.length) return '';
     const links = recent
-      .map((battle) => `<a href="/reports/${encodeURIComponent(battle.report)}" target="_blank" rel="noopener" style="color:#93c5fd" title="${escapeHtml(skillDexBattleText(battle))}">#${escapeHtml(battle.report)}</a>`)
+      .map((battle) => `<a href="/reports/${encodeURIComponent(battle.report)}" data-game-report="${escapeHtml(battle.report)}" target="_blank" rel="noopener" style="color:#93c5fd" title="${escapeHtml(skillDexBattleText(battle))}">#${escapeHtml(battle.report)}</a>`)
       .join(' ');
     return `<div style="margin-top:3px;font-size:11px"><span style="color:${SKILL_DEX_DIM}">最近戰報：</span>${links}</div>`;
   }
@@ -11411,7 +11419,7 @@
   function mapEventReportLink(report) {
     return report === null || report === undefined
       ? ''
-      : `<a href="/reports/${encodeURIComponent(report)}" target="_blank" rel="noopener" style="color:#93c5fd">#${escapeHtml(report)}</a>`;
+      : `<a href="/reports/${encodeURIComponent(report)}" data-game-report="${escapeHtml(report)}" target="_blank" rel="noopener" style="color:#93c5fd">#${escapeHtml(report)}</a>`;
   }
 
   function mapEventColorDot(style) {
@@ -23481,7 +23489,7 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
   }
 
   function goToReportDetail(id) {
-    const link = [...document.querySelectorAll('a[href]')].find((anchor) => !anchor.closest(`#${PAGE_REPORT_ID}`) && new URL(anchor.href, location.href).pathname === `/reports/${id}`);
+    const link = [...document.querySelectorAll('a[href]')].find((anchor) => !anchor.closest(`#${PAGE_REPORT_ID}`) && !anchor.hasAttribute('data-game-report') && new URL(anchor.href, location.href).pathname === `/reports/${id}`);
     if (link) {
       link.click();
       return;
