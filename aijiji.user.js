@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         愛吉吉
 // @namespace    local.auto-clicker
-// @version      6.74
+// @version      6.75
 // @description  原地狩獵，可輔助移動到目標關卡（含子區域與地形切換）；可鍛造；體力與血條低時輔助用道具補給；統計戰鬥傷害、治療、控制、擊殺
 // @match        https://myteam.swordgale.online/*
 // @grant        none
@@ -1734,8 +1734,8 @@
       <div class="row"><select data-role="material-sort" style="flex:1;min-width:0;padding:3px;color:#fff;background:#2a2a30;border:1px solid #44444c;border-radius:5px"><option value="count">依件數</option><option value="atk">依攻擊</option><option value="def">依防禦</option><option value="int">依智力</option><option value="lck">依幸運</option><option value="fullDur">依耐久</option><option value="wgt">依重量（輕的先）</option><option value="recyclePrice">依回收價</option></select>
         <input data-role="material-filter" placeholder="搜尋材料" style="flex:1;min-width:0"></div>
       <label class="row"><input data-field="materialNameAdjust" type="checkbox" style="flex:none;width:auto"> 扣掉名稱影響（用每日測名表的比重）</label>
-      <label class="row"><input data-field="equipDetailEnabled" type="checkbox" style="flex:none;width:auto"> 在遊戲的裝備詳細資料加東西（背包、拍賣、角色頁）；關掉＝不顯示材料和 🔒／🚫 按鈕，已鎖的照樣鎖</label>
-      <label class="row"><input data-field="forgeDetailEnabled" type="checkbox" style="flex:none;width:auto"> 在遊戲的裝備詳細資料加「📜 看材料」按鈕（按了才顯示鍛造材料、時間與基本值，不會跟別的插件疊在一起）</label>
+      <label class="row"><input data-field="equipDetailEnabled" type="checkbox" style="flex:none;width:auto"> 在遊戲的裝備詳細資料加東西（背包、拍賣、角色頁）；跟別的插件衝突就取消勾選，關掉＝不顯示材料和 🔒／🚫 按鈕，已鎖的照樣鎖</label>
+      <label class="row"><input data-field="forgeDetailEnabled" type="checkbox" style="flex:none;width:auto"> 在遊戲的裝備詳細資料顯示鍛造材料、時間與基本值（跟別的插件衝突就取消勾選；只是暫時不想看，在詳細資料按 🙈 收起）</label>
       <div class="row"><button data-action="material-refresh">讀取裝備並統計</button><button data-action="material-viewer">放大檢視</button></div>
       <div data-role="material-summary" style="font-size:12px;max-height:380px;overflow:auto"></div>
     </div>
@@ -22660,20 +22660,6 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     enhanceEquipmentDetails();
   }, true);
 
-  // 按了「看材料」的裝備；只記在這個分頁，重新整理就收回去
-  const forgeDetailOpenIds = new Set();
-
-  document.addEventListener('click', (event) => {
-    const button = event.target.closest && event.target.closest('[data-forge-detail-mats]');
-    if (!button) return;
-    event.preventDefault();
-    event.stopPropagation();
-    const id = Number(button.dataset.forgeDetailMats);
-    if (forgeDetailOpenIds.has(id)) forgeDetailOpenIds.delete(id);
-    else forgeDetailOpenIds.add(id);
-    enhanceEquipmentDetails();
-  }, true);
-
   function enhanceEquipmentDetails(...args) {
     return perfTimed('enhanceEquipmentDetails', () => enhanceEquipmentDetailsUntimed(...args));
   }
@@ -22699,6 +22685,8 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
         if (stray) stray.remove();
         return;
       }
+      // 另一支工具腳本已經顯示材料就不重複（鎖定按鈕照樣放）
+      const otherTool = root.querySelector('[data-sgo-mats], .sgo-base.forge-info');
       const equipment = findDetailEquipment(root, title, heading);
       let box = root.querySelector(`[${FORGE_DETAIL_MARK}]`);
       if (!equipment) {
@@ -22706,12 +22694,11 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
         refetchEquipmentsForDetail();
         return;
       }
-      const matsOpen = showForge && forgeDetailOpenIds.has(equipment.id);
-      const lines = matsOpen ? forgeDetailLines(equipment) : [];
+      const lines = showForge && !otherTool ? forgeDetailLines(equipment) : [];
       const isLocked = locked.has(equipment.id);
       const isForSale = forSale.has(equipment.id);
       const isBlocked = blocked.has(equipment.id);
-      const signature = `${equipment.id}|${hidden}|${isLocked}|${isForSale}|${isBlocked}|${showForge}|${matsOpen}|${lines.join('|')}`;
+      const signature = `${equipment.id}|${hidden}|${isLocked}|${isForSale}|${isBlocked}|${lines.join('|')}`;
       if (box && box.dataset.signature === signature) return;
       if (!box) {
         box = document.createElement('div');
@@ -22726,12 +22713,8 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
         box.innerHTML = toggle;
         return;
       }
-      const matsButton = showForge
-        ? `<button type="button" data-forge-detail-mats="${equipment.id}" title="鍛造材料、鍛造時間、鍛造師當時數值、換成普通品質的基本值" style="margin-top:6px;padding:3px 10px;border-radius:4px;border:1px solid #57534e;background:#292524;color:#5eead4;font-size:13px;cursor:pointer">${matsOpen ? '📜 收起材料' : '📜 看材料'}</button> `
-        : '';
       box.innerHTML =
         lines.map((line) => `<div>${escapeHtml(line)}</div>`).join('') +
-        matsButton +
         `<button type="button" data-equip-lock="${equipment.id}" style="margin-top:6px;padding:3px 10px;border-radius:4px;border:1px solid ${isLocked ? '#f59e0b' : '#57534e'};background:${isLocked ? '#78350f' : '#292524'};color:${isLocked ? '#fde68a' : '#d6d3d1'};font-size:13px;cursor:pointer">${
           isLocked ? '🔒 已鎖定（點一下解鎖）' : '🔓 鎖定（不能販賣、不能鍊金）'
         }</button>` +
