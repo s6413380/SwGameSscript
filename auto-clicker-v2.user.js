@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         愛吉吉
 // @namespace    local.auto-clicker
-// @version      6.75
+// @version      6.76
 // @description  原地狩獵，可輔助移動到目標關卡（含子區域與地形切換）；可鍛造；體力與血條低時輔助用道具補給；統計戰鬥傷害、治療、控制、擊殺
 // @match        https://myteam.swordgale.online/*
 // @grant        none
@@ -24114,6 +24114,9 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
   // 名稱效果每種裝備不一樣以後換了新分頁，多一欄「裝備類型」（舊分頁 2031406039 只剩短刀的舊資料）
   const NAME_TODAY_SHEET_URL =
     'https://docs.google.com/spreadsheets/d/1AQgO3da4OrSQk6Jwpm9wUkNfI1a0OYKwDyDuf_dwhaM/export?format=csv&gid=37096851';
+  // 另一張社群表：只列今天的好名字（攻防耐幸智等其中一項 80%+），欄位是「名字、類型、攻擊…耐久」，日期寫在表頭上面
+  const GOOD_NAME_SHEET_URL =
+    'https://docs.google.com/spreadsheets/d/1kULaA1HRLtmFdQeWkzvkNVmL6-BCTChk2ugfxjlkecM/export?format=csv&gid=801439811';
   const NAME_WEIGHTS_KEY = 'aijijiNameWeights';
   const NAME_SHEET_REFRESH_MILLISECONDS = 30 * 60000;
   const NAME_WEIGHT_DAYS = 60;
@@ -24257,6 +24260,42 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     return { day: `${dayMatch[1]}-${pad2(dayMatch[2])}-${pad2(dayMatch[3])}`, names: averaged(sums), byType };
   }
 
+  // 跟「今日名稱」分頁同樣的格式：{ day, names, byType: { 類型: { 名稱: { w, n, good } } } }
+  function parseGoodNameSheet(text) {
+    const rows = parseCsv(text);
+    const dayRow = rows.find((row) => /^\d{4}年\d{1,2}月\d{1,2}日/.test(String(row[0]).trim()));
+    const dayMatch = dayRow && /^(\d{4})年(\d{1,2})月(\d{1,2})日/.exec(String(dayRow[0]).trim());
+    const headerIndex = rows.findIndex((row) => row.includes('名字') && row.includes('類型') && row.includes('攻擊'));
+    if (!dayMatch || headerIndex < 0) throw new Error('好名字表格式變了');
+    const header = rows[headerIndex];
+    const nameColumn = header.indexOf('名字');
+    const typeColumn = header.indexOf('類型');
+    const ratioColumn = header.indexOf('攻擊');
+    const byType = {};
+    const names = {};
+    rows.slice(headerIndex + 1).forEach((row) => {
+      const name = String(row[nameColumn] || '').trim();
+      const type = String(row[typeColumn] || '').trim();
+      const ratios = NAME_WEIGHT_FIELDS.map((_, offset) => percentValue(row[ratioColumn + offset]));
+      if (!name || !type || ratios.some((ratio) => ratio === null)) return;
+      const entry = { w: ratios.map((ratio) => Math.round(ratio * 1000) / 1000), n: 1, good: true, from: 'goodSheet' };
+      (byType[type] = byType[type] || {})[name] = entry;
+      if (!names[name]) names[name] = entry;
+    });
+    return { day: `${dayMatch[1]}-${pad2(dayMatch[2])}-${pad2(dayMatch[3])}`, names, byType };
+  }
+
+  // 兩張表都是今天的就合起來（同名以測名表為準，那邊是很多把的平均）；只有一張是今天的就用那張
+  function mergeTodayNameSheets(main, extra) {
+    const today = localDayKey(Date.now());
+    const fresh = (sheet) => Boolean(sheet && sheet.day === today);
+    if (!fresh(extra)) return main;
+    if (!fresh(main) || !main.byType) return extra;
+    const byType = { ...main.byType };
+    Object.entries(extra.byType).forEach(([type, names]) => (byType[type] = { ...names, ...(byType[type] || {}) }));
+    return { ...main, names: { ...extra.names, ...main.names }, byType };
+  }
+
   const nameWeightsCache = { raw: undefined, value: null };
 
   function loadNameWeights() {
@@ -24289,6 +24328,13 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
             if (response.ok) fresh.today = parseNameTodaySheet(await response.text());
           } catch {
             // 照用歷史分頁
+          }
+          // 好名字表讀不到、格式變了都不影響測名表
+          try {
+            const response = await window.fetch(GOOD_NAME_SHEET_URL, { cache: 'no-store' });
+            if (response.ok) fresh.today = mergeTodayNameSheets(fresh.today, parseGoodNameSheet(await response.text()));
+          } catch {
+            // 只用測名表
           }
           writeJsonStorage(NAME_WEIGHTS_KEY, fresh);
           return fresh;
