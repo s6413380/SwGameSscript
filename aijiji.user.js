@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         愛吉吉
 // @namespace    local.auto-clicker
-// @version      6.72
+// @version      6.73
 // @description  原地狩獵，可輔助移動到目標關卡（含子區域與地形切換）；可鍛造；體力與血條低時輔助用道具補給；統計戰鬥傷害、治療、控制、擊殺
 // @match        https://myteam.swordgale.online/*
 // @grant        none
@@ -432,6 +432,8 @@
     sideHuntPercent: 50,
     // 組隊同地點時，隊友的角色血（體力）沒補到這個 % 就先不打；等太久提醒（對方腳本可能卡住）
     partyWaitEnabled: true,
+    // 只跟隊友一起打：沒組隊（沒設隊友、對方沒設回來）就不打，停在原地等，組好了自己接著打
+    partyRequired: false,
     partyWaitHpPercent: 100,
     partyWaitSpPercent: 0,
     // 隊友這些角色（名稱或 id）倒下時不用等、也不因為它倒下暫停；還活著血低照樣等
@@ -1334,6 +1336,8 @@
       <div class="row"><b>主帳號</b> <input data-field="mainAccountName" placeholder="留空＝沒有" style="width:110px;flex:none"> <button data-action="main-account-me" style="flex:none">設成這個帳號</button></div>
       <div class="row">小號打怪頻率是主帳號的 ${numberInput('sideHuntPercent', 'min="10" max="100" step="5"')} %</div>
       <div class="hint">填帳號名稱。主帳號照常打；其他帳號每次打怪後多等一段（每次長短不一），50% 約兩輪打一次，讓出來的時間給主帳號。只影響 API 打怪，鍛造照常。三個帳號輔助同步</div>
+      <label class="row"><input data-field="partyRequired" type="checkbox" style="flex:none;width:auto"> <b>必須組隊才戰鬥</b>：沒組隊就停下等隊友</label>
+      <div class="hint">打怪、往前、往後之前先問遊戲是不是跟隊友一起狩獵；不是就不打，每 10–20 秒再看一次，組好了自己接著打。直接移動到別的區域不擋。等超過下面的「分鐘就提醒」會提醒一次。勾了這個，隊友造成的暫停不會離隊後自己繼續打（自己打就違反這條）</div>
       <label class="row"><input data-field="partyWaitEnabled" type="checkbox" style="flex:none;width:auto"> <b>組隊時等隊友補好</b>再打</label>
       <div class="row">隊友每隻角色血 ≥ ${numberInput('partyWaitHpPercent', 'min="1" max="100" step="5"')} %、體力 ≥ ${numberInput('partyWaitSpPercent', 'min="0" max="100" step="5"')} %</div>
       <div class="row">隊友這些角色倒下不用等<input data-field="partyIgnoreDeadNames" placeholder="角色名稱或 id，用、分開" style="flex:1;min-width:0"></div>
@@ -12238,7 +12242,27 @@
   const TEAMMATE_FRESH_MILLISECONDS = 3000;
   // soloUntil：/api/teammate 剛說沒組隊，這段時間內不再問
   // lowSince：隊友有角色血低於暫停門檻是從什麼時候開始的
-  const partyWait = { data: null, checkedAt: 0, inFlight: false, since: 0, alerted: false, soloUntil: 0, lowSince: 0 };
+  // aloneSince：勾「必須組隊」時，從什麼時候開始沒組隊
+  const partyWait = { data: null, checkedAt: 0, inFlight: false, since: 0, alerted: false, soloUntil: 0, lowSince: 0, aloneSince: 0, aloneAlerted: false };
+  const PARTY_REQUIRED_RECHECK_MIN_MILLISECONDS = 10000;
+  const PARTY_REQUIRED_RECHECK_MAX_MILLISECONDS = 20000;
+
+  function waitForPartyFormed(settings, data) {
+    if (!partyWait.aloneSince) {
+      partyWait.aloneSince = Date.now();
+      partyWait.aloneAlerted = false;
+    }
+    const reason = data.error ? `讀不到組隊狀態（${data.error}）` : !data.teammate ? '還沒設隊友' : `${data.teammate.nickname || '隊友'}還沒一起組隊`;
+    const minutes = (Date.now() - partyWait.aloneSince) / 60000;
+    setStatus(`必須組隊才戰鬥：${reason}，等隊友（等了 ${Math.floor(minutes)} 分）`);
+    if (!partyWait.aloneAlerted && minutes >= Math.max(1, Number(settings.partyWaitAlertMinutes) || 5)) {
+      partyWait.aloneAlerted = true;
+      alertUser(`${Math.floor(minutes)} 分鐘還沒組隊（${reason}）；這邊會繼續等，組好就自己接著打`);
+    }
+    partyWait.data = null;
+    state.timerId = planTick(() => tick(settings), randomGap(PARTY_REQUIRED_RECHECK_MIN_MILLISECONDS, PARTY_REQUIRED_RECHECK_MAX_MILLISECONDS));
+    return true;
+  }
   const PARTY_SOLO_RECHECK_MILLISECONDS = 60000;
 
   function inPartyNow() {
@@ -12292,7 +12316,7 @@
     const who = (data.teammate && data.teammate.nickname) || '隊友';
     const detail = low.map((hero) => `${hero.name} ${Number(hero.hp) <= 0 ? '倒下' : `血 ${hero.hp}/${hero.fullHp}`}`).join('、');
     const message = `${who}的角色血量過低（${detail}），${Math.floor(seconds)} 秒沒補上來`;
-    if (settings.partyLeaveOnPause && settings.partyLeaveResume) {
+    if (settings.partyLeaveOnPause && settings.partyLeaveResume && !settings.partyRequired) {
       leavePartyAndContinue(settings, message);
       return true;
     }
@@ -12319,7 +12343,8 @@
 
   function waitForTeammateReady(settings) {
     // 只看 huntInfo 會漏（見 withKnownTeammate），看起來沒組隊時也每分鐘問一次 /api/teammate 確認
-    if (!settings.partyWaitEnabled || (!inPartyNow() && Date.now() < partyWait.soloUntil)) {
+    const required = Boolean(settings.partyRequired);
+    if (!required && (!settings.partyWaitEnabled || (!inPartyNow() && Date.now() < partyWait.soloUntil))) {
       partyWait.since = 0;
       return false;
     }
@@ -12349,6 +12374,13 @@
     if (data.error || !data.huntTogether || !Array.isArray(data.heroes)) {
       partyWait.since = 0;
       partyWait.lowSince = 0;
+      if (required) return waitForPartyFormed(settings, data);
+      return false;
+    }
+    if (partyWait.aloneSince) setStatus('隊友到了，一起打');
+    partyWait.aloneSince = 0;
+    if (!settings.partyWaitEnabled) {
+      partyWait.data = null;
       return false;
     }
     if (pauseIfTeammateLow(settings, data)) return true;
