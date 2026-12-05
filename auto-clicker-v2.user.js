@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         愛吉吉
 // @namespace    local.auto-clicker
-// @version      6.73
+// @version      6.74
 // @description  原地狩獵，可輔助移動到目標關卡（含子區域與地形切換）；可鍛造；體力與血條低時輔助用道具補給；統計戰鬥傷害、治療、控制、擊殺
 // @match        https://myteam.swordgale.online/*
 // @grant        none
@@ -1527,6 +1527,7 @@
         <div class="row">依類型的每場消耗看同陣容最近 ${numberInput('durRecentBattles', 'min="3"')} 場（換陣容後打不到 3 場時先看所有陣容的最近幾場）</div>
         <div data-role="dur-type-forecast" style="font-size:12px;margin-bottom:6px"></div>
         <div data-role="dur-forecast" style="font-size:12px"></div>
+        <div data-role="team-dur" style="font-size:12px;margin-top:8px"></div>
       </fieldset>
     </div>
 
@@ -1734,7 +1735,7 @@
         <input data-role="material-filter" placeholder="搜尋材料" style="flex:1;min-width:0"></div>
       <label class="row"><input data-field="materialNameAdjust" type="checkbox" style="flex:none;width:auto"> 扣掉名稱影響（用每日測名表的比重）</label>
       <label class="row"><input data-field="equipDetailEnabled" type="checkbox" style="flex:none;width:auto"> 在遊戲的裝備詳細資料加東西（背包、拍賣、角色頁）；關掉＝不顯示材料和 🔒／🚫 按鈕，已鎖的照樣鎖</label>
-      <label class="row"><input data-field="forgeDetailEnabled" type="checkbox" style="flex:none;width:auto"> 在遊戲的裝備詳細資料顯示鍛造材料、時間與基本值</label>
+      <label class="row"><input data-field="forgeDetailEnabled" type="checkbox" style="flex:none;width:auto"> 在遊戲的裝備詳細資料加「📜 看材料」按鈕（按了才顯示鍛造材料、時間與基本值，不會跟別的插件疊在一起）</label>
       <div class="row"><button data-action="material-refresh">讀取裝備並統計</button><button data-action="material-viewer">放大檢視</button></div>
       <div data-role="material-summary" style="font-size:12px;max-height:380px;overflow:auto"></div>
     </div>
@@ -4407,7 +4408,7 @@
     );
   }
 
-  function cardText(card) {
+  function tradeCardText(card) {
     return `${card.type}「${card.name}」Lv.${card.lv} 潛能 ${card.potential}（$${Number(card.price).toLocaleString()}）`;
   }
 
@@ -4571,7 +4572,7 @@
         saved.bought += 1;
         writeJsonStorage(CARD_BUY_STATE_KEY, saved);
         refreshGameView([['profile'], ['market'], ['heroes']]);
-        const text = `買下 ${cardText(trade)}${result && result.money !== undefined ? `，剩 $${Number(result.money).toLocaleString()}` : ''}`;
+        const text = `買下 ${tradeCardText(trade)}${result && result.money !== undefined ? `，剩 $${Number(result.money).toLocaleString()}` : ''}`;
         cardBuyLog(text);
         cardAlert(text);
         await wait(randomGap(800, 1500));
@@ -4590,8 +4591,8 @@
     } catch (error) {
       if (error.captchaRequired) stopCardBuy('伺服器要求活人驗證，查拍賣已關閉，驗證完要用再重新勾選', 'cardBuyEnabled');
       // 逾時或斷線時可能其實買到了，只是沒算進預算，所以也停下來讓人確認
-      else if (buying && error.transient) stopCardBuy(`買 ${cardText(buying)} 時${error.message}，不確定有沒有買到，輔助購買已關閉，請到遊戲確認`);
-      else if (buying) stopCardBuy(`買不到 ${cardText(buying)}（${error.message}），輔助購買已關閉`);
+      else if (buying && error.transient) stopCardBuy(`買 ${tradeCardText(buying)} 時${error.message}，不確定有沒有買到，輔助購買已關閉，請到遊戲確認`);
+      else if (buying) stopCardBuy(`買不到 ${tradeCardText(buying)}（${error.message}），輔助購買已關閉`);
       else throw error;
     }
   }
@@ -7031,7 +7032,10 @@
             applyEquipmentChanges(detail.equipmentChanges);
             if (state.equipments.length) state.equipmentsAt = Date.now();
           }
-          if (detail) recordSkillDexFromEvent(detail.report);
+          if (detail) {
+            recordSkillDexFromEvent(detail.report);
+            noticeTeamDurReports([detail.report]);
+          }
         }
       }
     } catch {
@@ -7082,6 +7086,7 @@
     }
     if (settings.combatEnabled || settings.skillDexEnabled) recordBattleFromApi(data.report, settings);
     if (settings.mapEventsEnabled) noticeMapEvents(data.report, data.huntInfo);
+    if (data.report) noticeTeamDurReports([data.report]);
     noteRoute(data.huntInfo);
     recordLootLedger('hunt', data.report);
     if (data.report) {
@@ -11350,7 +11355,7 @@
     }
   }
 
-  function fighterNames(report, side) {
+  function reportSideNames(report, side) {
     return (Array.isArray(report[side]) ? report[side].map((fighter) => fighter && fighter.name) : []).filter(Boolean);
   }
 
@@ -11364,8 +11369,8 @@
   // 一場戰報裡的事件行：[{ style, line, tag, side, actor }]，同一種一場只算一次
   function mapEventsOfReport(report) {
     const byLength = (first, second) => second.length - first.length;
-    const ours = fighterNames(report, 'a').sort(byLength);
-    const enemies = fighterNames(report, 'b').sort(byLength);
+    const ours = reportSideNames(report, 'a').sort(byLength);
+    const enemies = reportSideNames(report, 'b').sort(byLength);
     const names = [...ours, ...enemies].sort(byLength);
     const ourSet = new Set(ours);
     const found = new Map();
@@ -22655,6 +22660,20 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     enhanceEquipmentDetails();
   }, true);
 
+  // 按了「看材料」的裝備；只記在這個分頁，重新整理就收回去
+  const forgeDetailOpenIds = new Set();
+
+  document.addEventListener('click', (event) => {
+    const button = event.target.closest && event.target.closest('[data-forge-detail-mats]');
+    if (!button) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const id = Number(button.dataset.forgeDetailMats);
+    if (forgeDetailOpenIds.has(id)) forgeDetailOpenIds.delete(id);
+    else forgeDetailOpenIds.add(id);
+    enhanceEquipmentDetails();
+  }, true);
+
   function enhanceEquipmentDetails(...args) {
     return perfTimed('enhanceEquipmentDetails', () => enhanceEquipmentDetailsUntimed(...args));
   }
@@ -22680,8 +22699,6 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
         if (stray) stray.remove();
         return;
       }
-      // 另一支工具腳本已經顯示材料就不重複（鎖定按鈕照樣放）
-      const otherTool = root.querySelector('[data-sgo-mats], .sgo-base.forge-info');
       const equipment = findDetailEquipment(root, title, heading);
       let box = root.querySelector(`[${FORGE_DETAIL_MARK}]`);
       if (!equipment) {
@@ -22689,11 +22706,12 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
         refetchEquipmentsForDetail();
         return;
       }
-      const lines = showForge && !otherTool ? forgeDetailLines(equipment) : [];
+      const matsOpen = showForge && forgeDetailOpenIds.has(equipment.id);
+      const lines = matsOpen ? forgeDetailLines(equipment) : [];
       const isLocked = locked.has(equipment.id);
       const isForSale = forSale.has(equipment.id);
       const isBlocked = blocked.has(equipment.id);
-      const signature = `${equipment.id}|${hidden}|${isLocked}|${isForSale}|${isBlocked}|${lines.join('|')}`;
+      const signature = `${equipment.id}|${hidden}|${isLocked}|${isForSale}|${isBlocked}|${showForge}|${matsOpen}|${lines.join('|')}`;
       if (box && box.dataset.signature === signature) return;
       if (!box) {
         box = document.createElement('div');
@@ -22708,8 +22726,12 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
         box.innerHTML = toggle;
         return;
       }
+      const matsButton = showForge
+        ? `<button type="button" data-forge-detail-mats="${equipment.id}" title="鍛造材料、鍛造時間、鍛造師當時數值、換成普通品質的基本值" style="margin-top:6px;padding:3px 10px;border-radius:4px;border:1px solid #57534e;background:#292524;color:#5eead4;font-size:13px;cursor:pointer">${matsOpen ? '📜 收起材料' : '📜 看材料'}</button> `
+        : '';
       box.innerHTML =
         lines.map((line) => `<div>${escapeHtml(line)}</div>`).join('') +
+        matsButton +
         `<button type="button" data-equip-lock="${equipment.id}" style="margin-top:6px;padding:3px 10px;border-radius:4px;border:1px solid ${isLocked ? '#f59e0b' : '#57534e'};background:${isLocked ? '#78350f' : '#292524'};color:${isLocked ? '#fde68a' : '#d6d3d1'};font-size:13px;cursor:pointer">${
           isLocked ? '🔒 已鎖定（點一下解鎖）' : '🔓 鎖定（不能販賣、不能鍊金）'
         }</button>` +
@@ -22726,6 +22748,155 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
   }
 
   // 只看遊戲畫面的變動；自己加的那塊改內容不要再觸發一次
+  // 隊友耐久：戰報的 a 邊是我方（含隊友），每隻角色帶 ownerId 和身上裝備的目前耐久，不用另外送請求。
+  // 裝備沒有 id，同一隻角色同類型同品質同名當成同一件；耐久變高（換裝、修理）就重算每場掉多少
+  const TEAM_DUR_KEY = 'aijijiTeamDurability';
+  const TEAM_DUR_LOSS_HISTORY = 10;
+  let teamDur = loadTeamDur();
+
+  function loadTeamDur() {
+    try {
+      const saved = JSON.parse(localStorage.getItem(TEAM_DUR_KEY) || 'null');
+      if (saved && saved.owners) return { threshold: 30, showSelf: false, ...saved };
+    } catch {
+      // 壞掉就從頭記
+    }
+    return { lastReportId: 0, owners: {}, threshold: 30, showSelf: false };
+  }
+
+  function saveTeamDur() {
+    try {
+      localStorage.setItem(TEAM_DUR_KEY, JSON.stringify(teamDur));
+    } catch {
+      // 存不了只是重新整理後要等下一場
+    }
+  }
+
+  function teamDurOwnId() {
+    return dashboard.profile && dashboard.profile.id !== undefined ? String(dashboard.profile.id) : '';
+  }
+
+  function ingestTeamDurReport(report) {
+    if (!report || !Array.isArray(report.a) || !report.id || Number(report.id) <= teamDur.lastReportId) return false;
+    teamDur.lastReportId = Number(report.id);
+    const ownId = teamDurOwnId();
+    const teammateName = report.teammate && report.teammate.nickname;
+    const byOwner = {};
+    report.a.forEach((fighter) => {
+      if (!fighter || !Array.isArray(fighter.equipments)) return;
+      const ownerId = String(fighter.ownerId ?? '?');
+      (byOwner[ownerId] = byOwner[ownerId] || []).push(fighter);
+    });
+    Object.entries(byOwner).forEach(([ownerId, fighters]) => {
+      const owner = teamDur.owners[ownerId] || (teamDur.owners[ownerId] = { name: '', heroes: {} });
+      if (teammateName && ownId && ownerId !== ownId) owner.name = teammateName;
+      owner.at = Date.parse(report.time) || Date.now();
+      owner.reportId = report.id;
+      const heroes = {};
+      fighters.forEach((fighter) => {
+        const old = owner.heroes[fighter.name] || { equipments: {} };
+        const equipments = {};
+        fighter.equipments.forEach((equipment) => {
+          const key = `${equipment.type}|${equipment.quality}|${equipment.name}`;
+          const dur = Number(equipment.dur) || 0;
+          const before = old.equipments[key];
+          let losses = before ? before.losses : [];
+          if (before && dur <= before.dur) losses = [...losses, before.dur - dur].slice(-TEAM_DUR_LOSS_HISTORY);
+          else if (before) losses = [];
+          equipments[key] = { label: `${equipment.quality || ''}的${equipment.name}`, type: equipment.type || '', dur, losses };
+        });
+        heroes[fighter.name] = { type: fighter.type || '', lv: fighter.lv, equipments };
+      });
+      owner.heroes = heroes;
+    });
+    return true;
+  }
+
+  // 自己按的、隊友按的（推播）、遊戲存的最近 5 場都從這裡進來；舊的照號碼先後補，重複的跳過
+  function noticeTeamDurReports(reports) {
+    try {
+      const changed = reports
+        .filter((report) => report && report.id)
+        .sort((first, second) => Number(first.id) - Number(second.id))
+        .map(ingestTeamDurReport)
+        .some(Boolean);
+      if (!changed) return;
+      saveTeamDur();
+      renderTeamDurability();
+    } catch {
+      // 認不出來不影響其他統計
+    }
+  }
+
+  function teamDurEquipmentRow(equipment) {
+    const average = equipment.losses.length ? equipment.losses.reduce((sum, loss) => sum + loss, 0) / equipment.losses.length : 0;
+    const low = teamDur.threshold > 0 && equipment.dur < teamDur.threshold;
+    const remain = average > 0 ? `，約 ${Math.floor(equipment.dur / average)} 場` : '';
+    const lossText = equipment.losses.length ? `每場 −${average.toFixed(1)}${remain}` : '再打一場才算得出每場掉多少';
+    return `<div style="display:flex;gap:6px;${low ? 'color:#f87171;font-weight:bold' : ''}"><span style="flex:1;min-width:0">${escapeHtml(equipment.type)}　${escapeHtml(equipment.label)}</span><span>耐 ${equipment.dur}</span></div><div style="opacity:.7;font-size:11px;margin:0 0 2px 8px">${lossText}</div>`;
+  }
+
+  function teamDurOwnerHtml(ownerId, owner) {
+    const isMe = ownerId === teamDurOwnId();
+    const title = isMe ? '自己' : `隊友 ${owner.name || `（id ${ownerId}）`}`;
+    const time = owner.at ? new Date(owner.at).toLocaleTimeString('zh-TW', { hour12: false }) : '';
+    const heroes = Object.entries(owner.heroes)
+      .map(([name, hero]) => {
+        const rows = Object.values(hero.equipments).sort((first, second) => first.dur - second.dur);
+        const lowest = rows.length ? rows[0].dur : '—';
+        const type = hero.type && hero.type !== name ? `〔${escapeHtml(hero.type)}〕` : '';
+        return `<div style="margin-top:6px"><b>${escapeHtml(name)}</b>${type} <span style="opacity:.7">Lv.${escapeHtml(hero.lv ?? '?')}　最低耐久 ${lowest}</span>${rows.map(teamDurEquipmentRow).join('') || '<div style="opacity:.7">沒穿裝備</div>'}</div>`;
+      })
+      .join('');
+    return `<div style="margin-top:8px;padding-top:6px;border-top:1px solid #44444c"><b style="color:#fbbf24">${escapeHtml(title)}</b> <span style="opacity:.7;font-size:11px">戰報 #${escapeHtml(owner.reportId)}　${time}</span>${heroes}</div>`;
+  }
+
+  function teamDurLowCount() {
+    const ownId = teamDurOwnId();
+    return Object.entries(teamDur.owners)
+      .filter(([ownerId]) => ownerId !== ownId)
+      .reduce((count, [, owner]) => count + Object.values(owner.heroes).reduce((sum, hero) => sum + Object.values(hero.equipments).filter((item) => teamDur.threshold > 0 && item.dur < teamDur.threshold).length, 0), 0);
+  }
+
+  function renderTeamDurability() {
+    const box = panel.querySelector('[data-role="team-dur"]');
+    if (!box) return;
+    const ownId = teamDurOwnId();
+    const owners = Object.entries(teamDur.owners).filter(([ownerId]) => teamDur.showSelf || !ownId || ownerId !== ownId);
+    const low = teamDurLowCount();
+    const hint = ownId ? '' : '<div class="hint">還不知道哪個是自己（要讀過一次個人資料），先全部列出</div>';
+    box.innerHTML = `<div class="row" style="flex-wrap:wrap"><b>隊友耐久</b>${low ? `<span style="color:#f87171">（${low} 件低於門檻）</span>` : ''}
+        <span>耐久低於</span><input data-team-dur-threshold type="number" min="0" value="${teamDur.threshold}" style="width:56px;flex:none"><span>標紅</span>
+        <label style="margin-left:auto"><input data-team-dur-self type="checkbox" style="width:auto"${teamDur.showSelf ? ' checked' : ''}> 也看自己</label></div>
+      <div class="hint">讀戰報裡每隻角色身上的裝備耐久，不用另外送請求。隊友按打怪時，要開著遊戲的狩獵頁才收得到那場</div>
+      ${hint}${owners.length ? owners.map(([ownerId, owner]) => teamDurOwnerHtml(ownerId, owner)).join('') : '<div class="hint">還沒有組隊的戰報：組隊打一場（自己按或隊友按都可以）就會出現</div>'}
+      <div class="row"><button data-team-dur-reset>清除隊友耐久紀錄</button></div>`;
+  }
+
+  // 面板建好之後才裝；一打開頁面先用遊戲自己存的最近 5 場
+  function installTeamDurability() {
+    panel.addEventListener('change', (event) => {
+      if (event.target.matches('[data-team-dur-threshold]')) teamDur.threshold = Math.max(0, Number(event.target.value) || 0);
+      else if (event.target.matches('[data-team-dur-self]')) teamDur.showSelf = event.target.checked;
+      else return;
+      saveTeamDur();
+      renderTeamDurability();
+    });
+    panel.addEventListener('click', (event) => {
+      if (!event.target.closest('[data-team-dur-reset]') || !window.confirm('要清除隊友耐久紀錄嗎？')) return;
+      teamDur = { lastReportId: teamDur.lastReportId, owners: {}, threshold: teamDur.threshold, showSelf: teamDur.showSelf };
+      saveTeamDur();
+      renderTeamDurability();
+    });
+    try {
+      const saved = JSON.parse(localStorage.getItem('huntReports') || '[]');
+      if (Array.isArray(saved)) noticeTeamDurReports(saved);
+    } catch {
+      // 沒有就等下一場
+    }
+    renderTeamDurability();
+  }
+
   // 耐久預測：打怪回應的 equipmentChanges.updated 只列有變的裝備；追蹤過的穿著裝備這場沒出現＝這場沒掉
   const DUR_TRACK_KEY = 'aijijiDurTrack';
   const DUR_HISTORY = 30;
@@ -29401,6 +29572,7 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     // 讀不到就不自動開始
   }
   // 帳號切換：副帳號登入中就不接著跑，記到切回主帳號；主帳號就照「重新整理前在跑的」接著跑
+  installTeamDurability();
   installAccountSwitcher();
   holdResumeForAccount(resumeAfterReload);
   runMiningAltIfPending();
