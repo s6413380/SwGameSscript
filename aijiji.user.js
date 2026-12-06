@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         愛吉吉
 // @namespace    local.auto-clicker
-// @version      6.76
+// @version      6.77
 // @description  原地狩獵，可輔助移動到目標關卡（含子區域與地形切換）；可鍛造；體力與血條低時輔助用道具補給；統計戰鬥傷害、治療、控制、擊殺
 // @match        https://myteam.swordgale.online/*
 // @grant        none
@@ -20917,6 +20917,8 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
         return;
       }
       const { name, target } = job;
+      hero = await topUpTestForgeStamina(hero, target.type, target.recipe, cancelled, nameTestLog);
+      if (cancelled()) return;
       const { body, summary } = await buildForgeRequest({ type: target.type, recipe: target.recipe, name }, hero.id, freeShop);
       if (cancelled()) return;
       try {
@@ -20963,6 +20965,56 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
       stopNameTest(`停止：${error.message}`);
       showToast(`測名停止：${error.message}`);
     }
+  }
+
+  // 測名、合金測試每一爐開工前都補體力：體力不夠會影響品質，比出來的就變成體力的差別。
+  // 不看「低於 %」門檻，每爐都補到「補到 %」（預估這爐要用的更多就補到夠用），每爐起點才一樣；
+  // 道具清單、最多幾次、揮霍照「鍛造體力」那列。沒道具或吃失敗就照開，只記在紀錄裡
+  async function topUpTestForgeStamina(hero, type, recipe, cancelled, log) {
+    const group = SUPPLY_GROUPS.find((candidate) => candidate.id === 'forge');
+    const settings = readSettingsFromPanel();
+    const full = Number(hero[group.fullField]) || 0;
+    if (!full) return hero;
+    const estimate = estimateForgeMinutes(type, recipe, hero.id);
+    const need = estimate ? Math.ceil(estimate.minutes * FORGE_STAMINA_PER_MINUTE) : 0;
+    const targetValue = Math.min(full, Math.max((full * settings[groupKey(group.id, 'TargetPercent')]) / 100, need));
+    if (hero[group.heroField] >= targetValue) return hero;
+    const names = itemNames(settings, group);
+    const startValue = hero[group.heroField];
+    const used = [];
+    let items = (await requestGameApi(ITEMS_API)).items || [];
+    if (cancelled()) return hero;
+    for (let request = 0; request < settings[groupKey(group.id, 'MaxUses')] && hero[group.heroField] < targetValue; request++) {
+      const item = pickHealingItem(items, group, names);
+      if (!item) break;
+      const quantity = healQuantity(item, Math.ceil((targetValue - hero[group.heroField]) / item[group.healField]), settings[groupKey(group.id, 'Splurge')]);
+      await wait(itemRequestGap());
+      if (cancelled()) return hero;
+      let result;
+      try {
+        result = await requestGameApi(`${ITEMS_API}/${item.id}/use`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ quantity, heroId: hero.id }),
+        });
+      } catch (error) {
+        if (error.captchaRequired) throw error;
+        log(`${hero.name} 補體力失敗（${error.message}），照開`);
+        break;
+      }
+      if (cancelled()) return hero;
+      syncGameItemUse(result);
+      used.push(`${item.name}×${quantity}`);
+      items = (result.items && result.items.items) || items;
+      hero = result.hero
+        ? { ...hero, ...result.hero }
+        : { ...hero, [group.heroField]: Math.min(full, hero[group.heroField] + quantity * item[group.healField]) };
+    }
+    const summary = `體力 ${startValue}→${hero[group.heroField]}/${full}${need ? `（這爐約用 ${need}）` : ''}，吃了 ${used.join('、') || '無'}`;
+    const short = hero[group.heroField] < targetValue ? (used.length ? '，還是沒補滿' : '，沒有可用的體力道具') : '';
+    log(`${hero.name} 開爐前補體力：${summary}${short}`);
+    logItemUse(`${hero.name}（測試鍛造）${summary}${short}`);
+    return hero;
   }
 
   function forgeTestingHeroIds() {
@@ -21535,6 +21587,8 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
         return;
       }
       const name = String(config.name).trim();
+      hero = await topUpTestForgeStamina(hero, config.type, job.recipe, cancelled, alloyTestLog);
+      if (cancelled()) return;
       const { body, summary } = await buildForgeRequest({ type: config.type, recipe: job.recipe, name }, hero.id, freeShop);
       if (cancelled()) return;
       await sendForge(body);
