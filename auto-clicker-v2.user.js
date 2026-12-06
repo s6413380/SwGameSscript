@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         愛吉吉
 // @namespace    local.auto-clicker
-// @version      6.77
+// @version      6.78
 // @description  原地狩獵，可輔助移動到目標關卡（含子區域與地形切換）；可鍛造；體力與血條低時輔助用道具補給；統計戰鬥傷害、治療、控制、擊殺
 // @match        https://myteam.swordgale.online/*
 // @grant        none
@@ -685,6 +685,9 @@
     cloudName: '',
     qualityPickMinMilliseconds: 300,
     pickLowDurMax: 100,
+    // 用屬性勾選：「攻<300 幸≤10」這種條件，全部符合才勾；pickStatBase＝換算成普通品質再比
+    pickStatRule: '',
+    pickStatBase: false,
     qualityPickMaxMilliseconds: 800,
     dashboardEnabled: false,
     // 中繼站總開關：關掉就完全不連（總覽、全體暫停、多開輪流、同步、成長備份、帳號轉移都不會動）；單開也能開著用
@@ -1714,6 +1717,9 @@
       <div class="row"><button data-action="pick-sell-marked" style="font-weight:bold">勾選 💰 要賣的</button><span data-role="sell-marked-count" class="hint" style="flex:1"></span></div>
       <div class="hint">輔助鍛造用途選「賣」的角色做出來的裝備會輔助標 💰（背包表格名稱前也看得到）；在裝備詳細資料也能手動按「💰 標記要賣」。勾好再用遊戲的鍊金或販賣，鎖定的不會勾</div>
       <div class="row"><button data-action="pick-low-dur" style="font-weight:bold">勾選耐久低於</button>${numberInput('pickLowDurMax', 'min="1" style="flex:none;width:70px"')}<span class="hint" style="flex:1">的裝備（沒鎖定、沒穿在身上）</span></div>
+      <div class="row"><button data-action="pick-stat" style="font-weight:bold">勾選屬性符合</button><input data-field="pickStatRule" placeholder="例：攻<300 幸≤10" style="flex:1;min-width:0"></div>
+      <label class="row"><input data-field="pickStatBase" type="checkbox" style="flex:none;width:auto"> 換算成普通品質再比（不同品質一起比）</label>
+      <div class="hint">可用：攻 防 智 幸 重 耐（目前耐久）耐久上限 孔 合計（攻防智幸）鍊金價；符號 ≥ ≤ &gt; &lt; =，也可以寫「攻300以上」；寫好幾個＝全部都要符合。上面品質、類型、名稱有勾的話也要符合；鎖定、穿在身上的不勾</div>
       <fieldset class="group">
         <legend>背包表格</legend>
         <label class="row"><input data-field="itemTableSortEnabled" type="checkbox" style="flex:none;width:auto"> 點表頭排序（再點一次反向；品質照品質高低）</label>
@@ -14876,6 +14882,8 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
       pickSellMarked(readSettingsFromPanel());
     } else if (action === 'pick-low-dur') {
       pickLowDurability(readSettingsFromPanel());
+    } else if (action === 'pick-stat') {
+      pickByStats(readSettingsFromPanel());
     } else if (action === 'quality-pick-stop') {
       if (qualityPick.running) qualityPick.runId++;
     } else if (action === 'growth-sync-now') {
@@ -16735,6 +16743,99 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
       }
       const done = await clickPickTargets(settings, runId, targets, `耐久低於 ${limit} 的`);
       if (done !== null) setStatus(`已勾選 ${done} 件耐久低於 ${limit} 的裝備`);
+    } catch (error) {
+      setStatus(`勾選失敗（${error.message}）`);
+    } finally {
+      qualityPick.running = false;
+    }
+  }
+
+  // 長的寫在前面，「耐久上限」才不會被「耐」先吃掉
+  const PICK_STAT_FIELDS = [
+    ['耐久上限', 'fullDur'], ['耐上限', 'fullDur'], ['鍊金價', 'recyclePrice'], ['鍊金', 'recyclePrice'],
+    ['攻擊', 'atk'], ['防禦', 'def'], ['智力', 'int'], ['幸運', 'lck'], ['重量', 'wgt'], ['耐久', 'dur'], ['合計', 'total'],
+    ['攻', 'atk'], ['防', 'def'], ['智', 'int'], ['幸', 'lck'], ['運', 'lck'], ['重', 'wgt'], ['耐', 'dur'], ['孔', 'fullSlots'],
+  ];
+
+  // 看不懂的字不忽略，整條當錯：漏掉一個條件會勾到不該勾的
+  function parseStatPickRule(text) {
+    const names = PICK_STAT_FIELDS.map(([name]) => name).join('|');
+    const normalized = normalizeRuleText(String(text || ''))
+      .replace(new RegExp(`(${names})\\s*(\\d+(?:\\.\\d+)?)\\s*以上`, 'g'), '$1≥$2')
+      .replace(new RegExp(`(${names})\\s*(\\d+(?:\\.\\d+)?)\\s*以下`, 'g'), '$1≤$2');
+    const pattern = new RegExp(`(${names})\\s*(≥|≤|>|<|=)\\s*(\\d+(?:\\.\\d+)?)`, 'g');
+    const conditions = [...normalized.matchAll(pattern)].map(([, name, operator, value]) => ({
+      name,
+      field: PICK_STAT_FIELDS.find(([candidate]) => candidate === name)[1],
+      operator,
+      value: Number(value),
+    }));
+    const leftover = normalized.replace(pattern, '').replace(/[\s,，、;；]+/g, '');
+    if (leftover) throw new Error(`看不懂「${leftover}」`);
+    if (!conditions.length) throw new Error('還沒寫條件，例：攻<300 幸≤10');
+    return conditions;
+  }
+
+  function equipmentPickStats(equipment, useBase) {
+    const value = (field) => Number(equipment[field]) || 0;
+    const stats = { atk: value('atk'), def: value('def'), int: value('int'), lck: value('lck'), wgt: value('wgt'), dur: value('dur'), fullDur: value('fullDur'), fullSlots: value('fullSlots'), recyclePrice: value('recyclePrice') };
+    if (useBase) Object.assign(stats, baseStats(equipment, qualityMultipliers()));
+    stats.total = stats.atk + stats.def + stats.int + stats.lck;
+    return stats;
+  }
+
+  function matchesStatConditions(stats, conditions) {
+    return conditions.every(({ field, operator, value }) => {
+      const actual = stats[field];
+      if (operator === '≥') return actual >= value;
+      if (operator === '≤') return actual <= value;
+      if (operator === '>') return actual > value;
+      if (operator === '<') return actual < value;
+      return Math.round(actual) === value;
+    });
+  }
+
+  async function pickByStats(settings) {
+    if (qualityPick.running) return;
+    let conditions;
+    try {
+      conditions = parseStatPickRule(settings.pickStatRule);
+    } catch (error) {
+      setStatus(`屬性條件：${error.message}`);
+      return;
+    }
+    const label = conditions.map(({ name, operator, value }) => `${name}${operator}${value}`).join(' ') + (settings.pickStatBase ? '（普通品質）' : '');
+    const runId = ++qualityPick.runId;
+    qualityPick.running = true;
+    try {
+      const rows = await scanItemRows();
+      if (!rows.length) {
+        setStatus(`畫面上找不到物品，請先切到遊戲「物品」頁（${rows.diagnosis}）`);
+        return;
+      }
+      const selections = pickSelections(settings);
+      const grouped = PICK_GROUPS.some(([group]) => selections[group].length);
+      const locked = new Set([...lockedEquipmentIds(), ...readJsonStorage(EQUIP_LOCK_SCRIPT_KEY, []).map(Number)]);
+      const byId = new Map(rows.equipments.map((equipment) => [Number(equipment.id), equipment]));
+      const targets = rows.filter((row) => {
+        const id = rowEquipmentId(row.element);
+        const equipment = byId.get(id);
+        return (
+          equipment &&
+          !isBoxChecked(row.checkbox) &&
+          !locked.has(id) &&
+          !equipment.equipped &&
+          matchesPick(row, selections) &&
+          matchesStatConditions(equipmentPickStats(equipment, settings.pickStatBase), conditions)
+        );
+      });
+      const also = grouped ? '，也套用上面勾的品質／類型／名稱' : '';
+      if (!targets.length) {
+        setStatus(`這一頁沒有還沒勾、符合 ${label} 又沒鎖定的裝備${also}（換頁再按一次）`);
+        return;
+      }
+      const done = await clickPickTargets(settings, runId, targets, label);
+      if (done !== null) setStatus(`已勾選 ${done} 件 ${label} 的裝備${also}`);
     } catch (error) {
       setStatus(`勾選失敗（${error.message}）`);
     } finally {
