@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         愛吉吉
 // @namespace    local.auto-clicker
-// @version      6.78
+// @version      6.79
 // @description  原地狩獵，可輔助移動到目標關卡（含子區域與地形切換）；可鍛造；體力與血條低時輔助用道具補給；統計戰鬥傷害、治療、控制、擊殺
 // @match        https://myteam.swordgale.online/*
 // @grant        none
@@ -688,6 +688,8 @@
     // 用屬性勾選：「攻<300 幸≤10」這種條件，全部符合才勾；pickStatBase＝換算成普通品質再比
     pickStatRule: '',
     pickStatBase: false,
+    // 上面「品質、類型、名稱」以前勾的常常忘了還在，預設不套用，要自己勾
+    pickStatUseGroups: false,
     qualityPickMaxMilliseconds: 800,
     dashboardEnabled: false,
     // 中繼站總開關：關掉就完全不連（總覽、全體暫停、多開輪流、同步、成長備份、帳號轉移都不會動）；單開也能開著用
@@ -1719,7 +1721,8 @@
       <div class="row"><button data-action="pick-low-dur" style="font-weight:bold">勾選耐久低於</button>${numberInput('pickLowDurMax', 'min="1" style="flex:none;width:70px"')}<span class="hint" style="flex:1">的裝備（沒鎖定、沒穿在身上）</span></div>
       <div class="row"><button data-action="pick-stat" style="font-weight:bold">勾選屬性符合</button><input data-field="pickStatRule" placeholder="例：攻<300 幸≤10" style="flex:1;min-width:0"></div>
       <label class="row"><input data-field="pickStatBase" type="checkbox" style="flex:none;width:auto"> 換算成普通品質再比（不同品質一起比）</label>
-      <div class="hint">可用：攻 防 智 幸 重 耐（目前耐久）耐久上限 孔 合計（攻防智幸）鍊金價；符號 ≥ ≤ &gt; &lt; =，也可以寫「攻300以上」；寫好幾個＝全部都要符合。上面品質、類型、名稱有勾的話也要符合；鎖定、穿在身上的不勾</div>
+      <label class="row"><input data-field="pickStatUseGroups" type="checkbox" style="flex:none;width:auto"> 也要符合上面勾的品質、類型、名稱</label>
+      <div class="hint">可用：攻 防 智 幸 重 耐（目前耐久）耐久上限 孔 合計（攻防智幸）鍊金價；符號 ≥ ≤ &gt; &lt; =，也可以寫「攻300以上」；寫好幾個＝全部都要符合。鎖定、穿在身上的不勾</div>
       <fieldset class="group">
         <legend>背包表格</legend>
         <label class="row"><input data-field="itemTableSortEnabled" type="checkbox" style="flex:none;width:auto"> 點表頭排序（再點一次反向；品質照品質高低）</label>
@@ -16814,24 +16817,36 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
         return;
       }
       const selections = pickSelections(settings);
-      const grouped = PICK_GROUPS.some(([group]) => selections[group].length);
+      const groupText = settings.pickStatUseGroups
+        ? PICK_GROUPS.filter(([group]) => selections[group].length).map(([group, title]) => `${title} ${selections[group].join('、')}`).join('；')
+        : '';
       const locked = new Set([...lockedEquipmentIds(), ...readJsonStorage(EQUIP_LOCK_SCRIPT_KEY, []).map(Number)]);
       const byId = new Map(rows.equipments.map((equipment) => [Number(equipment.id), equipment]));
+      // 一件都沒勾到時，要說得出每件是被哪個條件擋掉的
+      const skipped = { 讀不到裝備資料: 0, 已經勾了: 0, 鎖定: 0, 穿在身上: 0, 不符合品質類型名稱: 0, 不符合屬性條件: 0 };
       const targets = rows.filter((row) => {
         const id = rowEquipmentId(row.element);
         const equipment = byId.get(id);
-        return (
-          equipment &&
-          !isBoxChecked(row.checkbox) &&
-          !locked.has(id) &&
-          !equipment.equipped &&
-          matchesPick(row, selections) &&
-          matchesStatConditions(equipmentPickStats(equipment, settings.pickStatBase), conditions)
-        );
+        const reason = !equipment
+          ? '讀不到裝備資料'
+          : isBoxChecked(row.checkbox)
+            ? '已經勾了'
+            : locked.has(id)
+              ? '鎖定'
+              : equipment.equipped
+                ? '穿在身上'
+                : groupText && !matchesPick(row, selections)
+                  ? '不符合品質類型名稱'
+                  : !matchesStatConditions(equipmentPickStats(equipment, settings.pickStatBase), conditions)
+                    ? '不符合屬性條件'
+                    : '';
+        if (reason) skipped[reason]++;
+        return !reason;
       });
-      const also = grouped ? '，也套用上面勾的品質／類型／名稱' : '';
+      const also = groupText ? `，也要符合 ${groupText}` : '';
       if (!targets.length) {
-        setStatus(`這一頁沒有還沒勾、符合 ${label} 又沒鎖定的裝備${also}（換頁再按一次）`);
+        const why = Object.entries(skipped).filter(([, count]) => count).map(([reason, count]) => `${reason} ${count}`).join('、');
+        setStatus(`這一頁 ${rows.length} 件沒有可以勾的 ${label}${also}：${why}（換頁再按一次）`);
         return;
       }
       const done = await clickPickTargets(settings, runId, targets, label);
