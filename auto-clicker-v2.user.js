@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         愛吉吉
 // @namespace    local.auto-clicker
-// @version      6.80
+// @version      6.81
 // @description  原地狩獵，可輔助移動到目標關卡（含子區域與地形切換）；可鍛造；體力與血條低時輔助用道具補給；統計戰鬥傷害、治療、控制、擊殺
 // @match        https://myteam.swordgale.online/*
 // @grant        none
@@ -10135,8 +10135,17 @@
   // 技能名稱取出手那一行去掉名字後的第一段，例如「灑了一大桶熱油」；有「使出」就取後面的招式名
   // （「對綠水靈1使出角撞」→「角撞」）；「2 連擊」去掉次數；「攻擊XX」「朝XX發動攻擊」都算普通攻擊。
   // 只要看招式打了多少，所以目標連同前面的「對／朝」一起拿掉（「對狐蝠3潑了一匙熱油」→「潑了一匙熱油」），同一招打不同怪才會合在一起
+  // 「為隊友修理了<裝備名>」後面接的是裝備名稱，每件都不一樣，不合起來會變成一堆招式
+  const REPAIR_SKILL = '修理';
+
+  // 修理恢復的是裝備耐久，不是血
+  function isRepairLine(line) {
+    return /修理|耐久/.test(line);
+  }
+
   function skillName(line, name, others) {
     let text = line.slice(name.length).split('，')[0].trim();
+    if (/^[^，]*修理/.test(text)) return REPAIR_SKILL;
     const used = text.match(/使出(.+)/);
     if (used) return used[1];
     if (/攻擊/.test(text)) return BASIC_ATTACK;
@@ -10342,7 +10351,7 @@
         members[cleanerName].cleanses++;
         if (!line.includes('恢復了')) return;
       }
-      const healText = line.split('恢復了')[1];
+      const healText = isRepairLine(line) ? undefined : line.split('恢復了')[1];
       if (healText !== undefined) {
         let healer;
         if (indented) {
@@ -10901,6 +10910,31 @@
             if (SKILL_DEX_PASSIVE_PATTERN.test(skill) || SKILL_DEX_DRAIN_PATTERN.test(skill)) delete hero.skills[skill];
           })
         );
+        Object.values(saved.heroes).forEach((hero) => {
+          Object.keys(hero.skills || {}).forEach((skill) => {
+            if (skill === '修理' || !/^[^，]*修理/.test(skill)) return;
+            const from = hero.skills[skill];
+            delete hero.skills[skill];
+            from.durHeal = (from.durHeal || 0) + (from.hpHeal || 0);
+            from.hpHeal = 0;
+            const to = hero.skills['修理'];
+            if (!to) {
+              hero.skills['修理'] = from;
+              return;
+            }
+            ['casts', 'damage', 'hits', 'crits', 'kills', 'durHeal', 'castBattles'].forEach((field) => (to[field] = (to[field] || 0) + (from[field] || 0)));
+            Object.entries(from.effects || {}).forEach(([tag, count]) => (to.effects[tag] = (to.effects[tag] || 0) + count));
+            if ((from.sample || []).length > (to.sample || []).length) to.sample = from.sample;
+            to.recent = [...(to.recent || []), ...(from.recent || [])].sort((first, second) => second.at - first.at).slice(0, 10);
+            // 同一場修了好幾件會重複算場數
+            if (hero.trackedBattles) to.castBattles = Math.min(to.castBattles, hero.trackedBattles);
+          });
+          const repair = (hero.skills || {})['修理'];
+          if (repair && repair.hpHeal) {
+            repair.durHeal = (repair.durHeal || 0) + repair.hpHeal;
+            repair.hpHeal = 0;
+          }
+        });
         // 6.58 每招存了戰報內容，改成只留號碼
         delete saved.reports;
         Object.values(saved.heroes).forEach((hero) =>
@@ -11003,7 +11037,7 @@
 
   // 一次出手的效果：第一行去掉出手那段，其他行整行看，逗號分開一段一段認
   function skillUseEffects(use, otherNames, damaged) {
-    const result = { damage: 0, hits: 0, crits: 0, kills: 0, hpHeal: 0, spHeal: 0, tags: new Set() };
+    const result = { damage: 0, hits: 0, crits: 0, kills: 0, hpHeal: 0, spHeal: 0, durHeal: 0, tags: new Set() };
     use.entries.forEach(({ line, index }, order) => {
       const clauses = line.split('，');
       (order === 0 ? clauses.slice(1) : clauses).forEach((clause) => {
@@ -11026,6 +11060,10 @@
         }
         const heal = clause.split(/恢復了|吸取了|吸收了/)[1];
         if (heal !== undefined) {
+          if (use.skill === REPAIR_SKILL || isRepairLine(clause)) {
+            for (const amount of heal.matchAll(/\d[\d,]*/g)) result.durHeal += toNumber(amount[0]);
+            return;
+          }
           for (const amount of heal.matchAll(HEAL_AMOUNT_PATTERN)) result[amount[2] === '體力' ? 'spHeal' : 'hpHeal'] += toNumber(amount[1]);
           return;
         }
@@ -11066,7 +11104,7 @@
         target.skills[skill] = from;
         return;
       }
-      ['casts', 'damage', 'hits', 'crits', 'kills', 'hpHeal', 'spHeal', 'castBattles'].forEach((field) => (to[field] = (to[field] || 0) + (from[field] || 0)));
+      ['casts', 'damage', 'hits', 'crits', 'kills', 'hpHeal', 'spHeal', 'durHeal', 'castBattles'].forEach((field) => (to[field] = (to[field] || 0) + (from[field] || 0)));
       to.maxDamage = Math.max(to.maxDamage || 0, from.maxDamage || 0);
       Object.entries(from.effects || {}).forEach(([tag, count]) => (to.effects[tag] = (to.effects[tag] || 0) + count));
       if ((from.sample || []).length > (to.sample || []).length) to.sample = from.sample;
@@ -11124,7 +11162,7 @@
       const hero = skillDex.heroes[heroKey];
       const entry =
         hero.skills[use.skill] ||
-        (hero.skills[use.skill] = { casts: 0, damage: 0, hits: 0, crits: 0, kills: 0, maxDamage: 0, hpHeal: 0, spHeal: 0, effects: {}, sample: [] });
+        (hero.skills[use.skill] = { casts: 0, damage: 0, hits: 0, crits: 0, kills: 0, maxDamage: 0, hpHeal: 0, spHeal: 0, durHeal: 0, effects: {}, sample: [] });
       entry.casts++;
       const key = `${heroKey}\n${use.skill}`;
       // 舊資料沒有這欄，從開始記的那場起算（trackedBattles 也是同時開始數）
@@ -11135,7 +11173,7 @@
       const battle = thisBattle.get(key);
       battle.casts++;
       battle.damage += effects.damage;
-      ['damage', 'hits', 'crits', 'kills', 'hpHeal', 'spHeal'].forEach((field) => (entry[field] += effects[field]));
+      ['damage', 'hits', 'crits', 'kills', 'hpHeal', 'spHeal', 'durHeal'].forEach((field) => (entry[field] = (entry[field] || 0) + effects[field]));
       entry.maxDamage = Math.max(entry.maxDamage, effects.damage);
       effects.tags.forEach((tag) => {
         if (tag in entry.effects || Object.keys(entry.effects).length < SKILL_DEX_EFFECT_LIMIT) entry.effects[tag] = (entry.effects[tag] || 0) + 1;
@@ -11239,6 +11277,7 @@
         : '',
       entry.hpHeal ? `回血 平均 ${formatAmount(entry.hpHeal / entry.casts)}` : '',
       entry.spHeal ? `回體 平均 ${formatAmount(entry.spHeal / entry.casts)}` : '',
+      entry.durHeal ? `修復耐久 共 ${formatAmount(entry.durHeal)}・平均 ${formatAmount(entry.durHeal / entry.casts)}` : '',
     ].filter(Boolean);
   }
 
