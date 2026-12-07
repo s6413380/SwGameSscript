@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         愛吉吉
 // @namespace    local.auto-clicker
-// @version      6.79
+// @version      6.80
 // @description  原地狩獵，可輔助移動到目標關卡（含子區域與地形切換）；可鍛造；體力與血條低時輔助用道具補給；統計戰鬥傷害、治療、控制、擊殺
 // @match        https://myteam.swordgale.online/*
 // @grant        none
@@ -1454,7 +1454,7 @@
           <legend>自己排挑名稱的屬性順序</legend>
           <div class="row">挑名稱的權重 <select data-field="forgeNameWeightMode" style="flex:1;min-width:0;padding:3px;color:#fff;background:#2a2a30;border:1px solid #44444c;border-radius:5px"><option value="auto">有寫到的類型照下面，其他照內建</option><option value="manual">同左</option></select></div>
           <textarea data-field="forgeNamePriorities" rows="4" style="width:100%;box-sizing:border-box"></textarea>
-          <div class="hint">一行一組，例：「雙手斧、雙手劍：攻>防>重」。越前面越重要（3 個就是 3:2:1）；有寫到的類型就照這裡，選「賣」的會輔助拿掉「重」；沒寫到的照內建（武器 攻防重、大衣 智防幸重、其他防具 防重攻；賣＝攻防智幸耐一樣重）</div>
+          <div class="hint">一行一組，例：「雙手斧、雙手劍：攻>防>重」「單手錘：智慧>幸運>防禦>耐久>重量」（寫全名或單字都可以；同一種裝備寫在好幾行，以最下面那行為準）。越前面越重要（3 個就是 3:2:1）；有寫到的類型就照這裡，選「賣」的會輔助拿掉「重」；沒寫到的照內建（武器 攻防重、大衣 智防幸重、其他防具 防重攻；賣＝攻防智幸耐一樣重）</div>
         </fieldset>
         <fieldset class="group" data-fold="closed">
           <legend>編輯佇列（列出所有角色）</legend>
@@ -24537,17 +24537,22 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
   const NAME_STAT_INDEX = { 攻: 0, 防: 1, 智: 2, 幸: 3, 重: 4, 耐: 5 };
 
   // 「盔甲」→ ['防', '重', '攻']；沒設定就 null
+  // 大家習慣寫全名（智慧、幸運、防禦…），只認單字的話整行被當成沒寫
+  const NAME_STAT_ALIASES = { 攻擊: '攻', 防禦: '防', 智力: '智', 智慧: '智', 幸運: '幸', 運: '幸', 運氣: '幸', 重量: '重', 耐久: '耐' };
+
+  // 同一種裝備寫在好幾行時以最後一行為準：預設那行把武器全列了，自己在下面加一行才蓋得掉
   function namePriorityFor(settings, type) {
+    let found = null;
     for (const line of String(settings.forgeNamePriorities || '').split('\n')) {
       const [left, right] = line.split(/[:：]/);
       if (!right || !left.split(/[,，、\s]+/).includes(type)) continue;
       const stats = right
         .split(/[>＞,，、\s]+/)
-        .map((stat) => stat.trim())
-        .filter((stat) => stat in NAME_STAT_INDEX);
-      if (stats.length) return stats;
+        .map((stat) => NAME_STAT_ALIASES[stat.trim()] || stat.trim())
+        .filter((stat, index, list) => stat in NAME_STAT_INDEX && list.indexOf(stat) === index);
+      if (stats.length) found = stats;
     }
-    return null;
+    return found;
   }
 
   // 挑名稱的權重看這件裝備拿來做什麼（名稱倍率乘在裝備原本的數值上）：
