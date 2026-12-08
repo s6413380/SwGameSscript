@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         愛吉吉
 // @namespace    local.auto-clicker
-// @version      6.82
+// @version      6.83
 // @description  原地狩獵，可輔助移動到目標關卡（含子區域與地形切換）；可鍛造；體力與血條低時輔助用道具補給；統計戰鬥傷害、治療、控制、擊殺
 // @match        https://myteam.swordgale.online/*
 // @grant        none
@@ -23076,7 +23076,8 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
       })
       .join('');
     const since = owner.since ? new Date(owner.since).toLocaleString('zh-TW', { hour12: false, month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : '';
-    const totals = owner.used || owner.repaired ? `<div style="font-size:11px">${since ? `${since} 起` : ''}共消耗耐久 <b>${owner.used || 0}</b>・共修復 <b style="color:#5eead4">${owner.repaired || 0}</b></div>` : '';
+    // 都是 0 也顯示，才知道有在記；舊紀錄沒有開始時間（6.82 以前建的）
+    const totals = `<div style="font-size:11px">${since ? `${since} 起` : '更新後起'}共消耗耐久 <b>${owner.used || 0}</b>・共修復 <b style="color:#5eead4">${owner.repaired || 0}</b></div>`;
     return `<div style="margin-top:8px;padding-top:6px;border-top:1px solid #44444c"><b style="color:#fbbf24">${escapeHtml(title)}</b> <span style="opacity:.7;font-size:11px">戰報 #${escapeHtml(owner.reportId)}　${time}</span>${totals}${heroes}</div>`;
   }
 
