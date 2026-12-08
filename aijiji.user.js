@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         愛吉吉
 // @namespace    local.auto-clicker
-// @version      6.84
+// @version      6.85
 // @description  原地狩獵，可輔助移動到目標關卡（含子區域與地形切換）；可鍛造；體力與血條低時輔助用道具補給；統計戰鬥傷害、治療、控制、擊殺
 // @match        https://myteam.swordgale.online/*
 // @grant        none
@@ -22945,6 +22945,7 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
   // 裝備沒有 id，同一隻角色同類型同品質同名當成同一件；耐久變高（換裝、修理）就重算每場掉多少
   const TEAM_DUR_KEY = 'aijijiTeamDurability';
   const TEAM_DUR_LOSS_HISTORY = 10;
+  const TEAM_DUR_GAP_MILLISECONDS = 10 * 60000;
   let teamDur = loadTeamDur();
 
   function loadTeamDur() {
@@ -23004,26 +23005,33 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     Object.entries(byOwner).forEach(([ownerId, fighters]) => {
       const owner = teamDur.owners[ownerId] || (teamDur.owners[ownerId] = { name: '', heroes: {}, since: Date.parse(report.time) || Date.now() });
       if (teammateName && ownId && ownerId !== ownId) owner.name = teammateName;
-      owner.at = Date.parse(report.time) || Date.now();
+      const reportAt = Date.parse(report.time) || Date.now();
+      // 跟上一份戰報隔太久＝中間有沒看到的場，差值會把好幾場算成一場；這場只當起點
+      const continuous = Boolean(owner.at) && reportAt - owner.at >= 0 && reportAt - owner.at < TEAM_DUR_GAP_MILLISECONDS;
+      owner.at = reportAt;
       owner.reportId = report.id;
       const heroes = {};
       fighters.forEach((fighter) => {
         const old = owner.heroes[fighter.name] || { equipments: {} };
         const equipments = {};
+        const seen = {};
         fighter.equipments.forEach((equipment) => {
-          const key = `${equipment.type}|${equipment.quality}|${equipment.name}`;
+          // 雙持兩件一模一樣的：第二件起加編號分開記，不然會拿 A 件上一場的耐久減 B 件
+          const baseKey = `${equipment.type}|${equipment.quality}|${equipment.name}`;
+          seen[baseKey] = (seen[baseKey] || 0) + 1;
+          const key = seen[baseKey] > 1 ? `${baseKey}#${seen[baseKey]}` : baseKey;
           const dur = Number(equipment.dur) || 0;
           const before = old.equipments[key];
           const repaired = teamDurRepairedAmount(repairs, fighter.name, equipment.name);
           let losses = before ? before.losses : [];
           let used = before ? before.used || 0 : 0;
           // 這場用掉＝上一場剩的＋這場修的−現在剩的；算出負的＝中間換過裝備或回城修過，這場不算
-          const spent = before ? before.dur + repaired - dur : -1;
+          const spent = before && continuous ? before.dur + repaired - dur : -1;
           if (spent >= 0) {
             used += spent;
             owner.used = (owner.used || 0) + spent;
             losses = [...losses, spent].slice(-TEAM_DUR_LOSS_HISTORY);
-          } else if (before) losses = [];
+          } else if (before && continuous) losses = [];
           owner.repaired = (owner.repaired || 0) + repaired;
           equipments[key] = { label: `${equipment.quality || ''}的${equipment.name}`, type: equipment.type || '', dur, losses, used, repaired: (before ? before.repaired || 0 : 0) + repaired };
         });
