@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         愛吉吉
 // @namespace    local.auto-clicker
-// @version      6.83
+// @version      6.84
 // @description  原地狩獵，可輔助移動到目標關卡（含子區域與地形切換）；可鍛造；體力與血條低時輔助用道具補給；統計戰鬥傷害、治療、控制、擊殺
 // @match        https://myteam.swordgale.online/*
 // @grant        none
@@ -23204,6 +23204,9 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     const stats = readJsonStorage(DUR_STATS_KEY, { battles: [], days: {} });
     const now = Date.now();
     const today = localDayKey(now);
+    // 跟上一場隔太久＝中間可能有沒記到的場（腳本沒開、在別的裝置打），這場只當起點不算消耗
+    const previous = stats.battles[stats.battles.length - 1];
+    const continuous = Boolean(previous) && now - previous < DUR_PACE_GAP_MILLISECONDS;
     stats.battles = [...stats.battles, now].slice(-DUR_HISTORY - 1);
     const todayUsage = (stats.days[today] = stats.days[today] || {});
     const battleLoss = {};
@@ -23214,7 +23217,9 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     (changes.deletedIds || []).forEach((id) => delete track[id]);
     // 沒變的穿著裝備這場掉 0
     Object.entries(track).forEach(([id, entry]) => {
-      if (entry.equipped && !updated.has(id)) entry.losses = [...entry.losses, 0].slice(-DUR_HISTORY);
+      if (!entry.equipped || updated.has(id)) return;
+      if (continuous && entry.seenAt === previous) entry.losses = [...entry.losses, 0].slice(-DUR_HISTORY);
+      entry.seenAt = now;
     });
     updated.forEach((equipment, id) => {
       if (equipment.dur === undefined) return;
@@ -23222,14 +23227,17 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
       const known = listed.get(id) || {};
       const dur = Number(equipment.dur);
       const type = equipment.type || known.type || entry.type;
+      // 上一場也記到這件，差值才是這一場掉的；剛穿上、中間斷過的只更新耐久
+      const counted = continuous && entry.seenAt === previous;
       // 修好、換新的耐久會變多：重新算
-      if (entry.dur !== undefined && dur <= entry.dur) {
+      if (entry.dur !== undefined && dur > entry.dur) entry.losses = [];
+      else if (counted && entry.dur !== undefined) {
         entry.losses = [...entry.losses, entry.dur - dur].slice(-DUR_HISTORY);
         if (type) {
           todayUsage[type] = (todayUsage[type] || 0) + entry.dur - dur;
           battleLoss[type] = (battleLoss[type] || 0) + entry.dur - dur;
         } else if (entry.dur > dur) unknownType = true;
-      } else if (entry.dur !== undefined) entry.losses = [];
+      }
       const equipped = 'equipped' in equipment ? equipment.equipped : 'equipped' in known ? known.equipped : entry.equipped;
       Object.assign(entry, {
         name: equipment.name || known.name || entry.name,
@@ -23239,6 +23247,7 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
         equipped: equipped || 0,
         at: Date.now(),
       });
+      if (equipped) entry.seenAt = now;
       track[id] = entry;
     });
     writeJsonStorage(DUR_TRACK_KEY, track);
@@ -23246,7 +23255,7 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     // 查不到類型的那場不記（記了會被當成那類這場沒掉）；去讀裝備清單，下一場就查得到
     if (unknownType) {
       if (Date.now() - state.equipmentsAt > DUR_EQUIPMENTS_STALE_MILLISECONDS) refreshEquipments().catch(() => {});
-    } else stats.recent = [...(stats.recent || []), { at: now, team: durTeamKey(), loss: battleLoss, typed: true }].slice(-DUR_HISTORY);
+    } else if (continuous) stats.recent = [...(stats.recent || []), { at: now, team: durTeamKey(), loss: battleLoss, typed: true }].slice(-DUR_HISTORY);
     Object.keys(stats.days)
       .sort()
       .slice(0, -DUR_STATS_DAYS)
