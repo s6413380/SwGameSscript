@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         愛吉吉
 // @namespace    local.auto-clicker
-// @version      6.85
+// @version      6.86
 // @description  原地狩獵，可輔助移動到目標關卡（含子區域與地形切換）；可鍛造；體力與血條低時輔助用道具補給；統計戰鬥傷害、治療、控制、擊殺
 // @match        https://myteam.swordgale.online/*
 // @grant        none
@@ -2467,9 +2467,22 @@
     if (overflow > 0) panel.style.left = Math.max(0, rect.left - overflow - 8) + 'px';
   }
 
+  // 鍛造計畫總覽一次要幾百 ms，看不到的時候只記「要重畫」，打開才畫
+  let forgePlanOverviewStale = false;
+
+  function renderForgePlanOverviewIfStale() {
+    if (!forgePlanOverviewStale || activeTab !== 'forge' || panelBody.style.display === 'none' || document.hidden) return;
+    try {
+      renderForgePlanOverview();
+    } catch {
+      // 下次有變動會再畫
+    }
+  }
+
   // 縮到最小只留標題列，標題列上顯示執行狀態，不用展開也知道有沒有在跑（監看每秒更新）
   function setMinimized(minimized) {
     panelBody.style.display = minimized ? 'none' : '';
+    if (!minimized) renderForgePlanOverviewIfStale();
     panel.style.width = minimized ? 'auto' : panelWidth();
     panel.querySelector('[data-action="minimize"]').textContent = minimized ? '▢' : '–';
     try {
@@ -18871,15 +18884,33 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
   }
 
   function forgedRecordsCached() {
+    return new Map(refreshForgedRecords());
+  }
+
+  // 只讀不改的地方（回歸、統計）直接用快取那份，不用每次複製上萬件（以前每次 20～50ms，一畫總覽就上百次）
+  function forgedRecordsShared() {
+    return perfTimed('forgedRecords（共用）', refreshForgedRecords);
+  }
+
+  function refreshForgedRecords() {
     const raws = FORGED_RECORD_KEYS.map(rawStorage);
     if (!forgedRecordsCache.records || raws.some((raw, index) => raw !== forgedRecordsCache.raws[index])) {
       Object.assign(forgedRecordsCache, { raws, records: forgedRecordsUntimed(), generation: forgedRecordsCache.generation + 1 });
     }
-    return new Map(forgedRecordsCache.records);
+    return forgedRecordsCache.records;
+  }
+
+  // 每收一爐自己的紀錄就變，雲端那份（最大）沒變就不用重新解析
+  const cloudRecordsCache = { raw: undefined, entries: [] };
+
+  function cloudRecordEntries() {
+    const raw = rawStorage(CLOUD_EQUIPMENTS_KEY);
+    if (raw !== cloudRecordsCache.raw) Object.assign(cloudRecordsCache, { raw, entries: Object.entries(readJsonStorage(CLOUD_EQUIPMENTS_KEY, {})) });
+    return cloudRecordsCache.entries;
   }
 
   function forgedRecordsUntimed() {
-    const records = new Map(Object.entries(readJsonStorage(CLOUD_EQUIPMENTS_KEY, {})));
+    const records = new Map(cloudRecordEntries());
     const own = readJsonStorage(FORGED_EQUIPMENTS_KEY, {});
     const ownForges = readJsonStorage(OWN_FORGE_MATERIALS_KEY, {});
     readForgeMaterials().forEach((materials, id) => {
@@ -18890,7 +18921,7 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
 
   // 同一個鍛造師做的才比得起來；名稱一樣的鍛造師當同一個
   function forgerNames() {
-    return [...new Set([...forgedRecords().values()].map((item) => item.forger).filter(Boolean))].sort();
+    return [...new Set([...forgedRecordsShared().values()].map((item) => item.forger).filter(Boolean))].sort();
   }
 
   function fillForgerSelect(select) {
@@ -18913,7 +18944,7 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     let matched = 0;
     let fromCloud = 0;
     let unmatchedNames = 0;
-    forgedRecords().forEach((equipment) => {
+    forgedRecordsShared().forEach((equipment) => {
       if ((type && equipment.type !== type) || (forger && equipment.forger !== forger)) return;
       const base = adjustedBaseStats(equipment, multipliers, weights);
       if (!base) {
@@ -19094,15 +19125,16 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
 
   // 回歸要掃全部紀錄再解矩陣；同樣的紀錄、名稱表、品質倍率算出來一樣，一分鐘內直接用
   const regressionCache = { at: 0, generation: 0, quality: null, byKey: new Map() };
+  const REGRESSION_CACHE_MILLISECONDS = 5 * 60000;
 
   function materialRegression(...args) {
     return perfTimed('materialRegression', () => materialRegressionCached(...args));
   }
 
   function materialRegressionCached(type, weights, forger = '') {
-    forgedRecords();
+    refreshForgedRecords();
     const quality = rawStorage('sgoBase.quality');
-    if (Date.now() - regressionCache.at > 60000 || regressionCache.generation !== forgedRecordsCache.generation || regressionCache.quality !== quality) {
+    if (Date.now() - regressionCache.at > REGRESSION_CACHE_MILLISECONDS || regressionCache.generation !== forgedRecordsCache.generation || regressionCache.quality !== quality) {
       Object.assign(regressionCache, { at: Date.now(), generation: forgedRecordsCache.generation, quality, byKey: new Map() });
     }
     const weightsKey = weights ? `${weights.fetchedAt || 'empty'}:${Object.keys(weights.days || {}).length}` : 'none';
@@ -19115,7 +19147,7 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     if (!type) return null;
     const multipliers = qualityMultipliers();
     const samples = [];
-    forgedRecords().forEach((equipment) => {
+    forgedRecordsShared().forEach((equipment) => {
       if (equipment.type !== type || (forger && equipment.forger !== forger)) return;
       const base = adjustedBaseStats(equipment, multipliers, weights);
       if (base) samples.push({ materials: equipment.materials, base, enchantments: equipment.enchantments || {} });
@@ -21876,9 +21908,35 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     return Object.keys(heroes).length ? growthTracker.importShare({ format: 'swordgale-growth', version: 1, heroes }).added : 0;
   }
 
+  // 雲端下載的裝備會一直累積（上萬件、幾十 MB），整份放記憶體、每次重算都要解析：每種類型只留最新的幾件。
+  // 下載是接著上次的位置往下抓，刪掉的舊紀錄不會再被抓回來
+  const CLOUD_EQUIPMENTS_PER_TYPE = 3000;
+  let cloudEquipmentsTrimChecked = false;
+
+  function trimCloudEquipments(saved) {
+    const byType = new Map();
+    Object.entries(saved).forEach(([id, item]) => {
+      const type = (item && item.type) || '';
+      if (!byType.has(type)) byType.set(type, []);
+      byType.get(type).push([id, String((item && item.craftedTime) || ''), Number(id) || 0]);
+    });
+    let removed = 0;
+    byType.forEach((entries) => {
+      if (entries.length <= CLOUD_EQUIPMENTS_PER_TYPE) return;
+      entries.sort((first, second) => second[1].localeCompare(first[1]) || second[2] - first[2]);
+      entries.slice(CLOUD_EQUIPMENTS_PER_TYPE).forEach(([id]) => {
+        delete saved[id];
+        removed++;
+      });
+    });
+    return removed;
+  }
+
   // 試算表的列：equipmentId, type, quality, atk, def, int, lck, wgt, fullDur, fullSlots, recyclePrice, enchantments, materials, forger, craftedTime, name, contributor
   function importCloudEquipments(rows) {
-    if (!rows.length) return 0;
+    // 沒有新的也要整理一次（更新前已經存了很多）
+    if (!rows.length && cloudEquipmentsTrimChecked) return 0;
+    cloudEquipmentsTrimChecked = true;
     const saved = readJsonStorage(CLOUD_EQUIPMENTS_KEY, {});
     // 自己傳上去的會再被抓回來，本機已經有了就不用存
     const own = readForgeMaterials();
@@ -21896,7 +21954,8 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
       };
       added++;
     });
-    writeJsonStorage(CLOUD_EQUIPMENTS_KEY, saved);
+    const removed = trimCloudEquipments(saved);
+    if (added || removed) writeJsonStorage(CLOUD_EQUIPMENTS_KEY, saved);
     return added;
   }
 
@@ -25989,6 +26048,11 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
   function renderForgePlanOverviewUntimed() {
     const box = panel.querySelector('[data-role="forge-plan-overview"]');
     if (!box) return;
+    if (activeTab !== 'forge' || panelBody.style.display === 'none' || document.hidden) {
+      forgePlanOverviewStale = true;
+      return;
+    }
+    forgePlanOverviewStale = false;
     const settings = readSettingsFromPanel();
     const shopTotal = Number(settings.forgeShopSlots) || forgeShops.count;
     const forgingCount = forgeHeroes.filter((hero) => hero.actionState === 5).length;
@@ -29920,6 +29984,7 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
   openBigStorage();
   installCrashGuard();
   setMinimized(startMinimized);
+  document.addEventListener('visibilitychange', renderForgePlanOverviewIfStale);
   try {
     const saved = JSON.parse(localStorage.getItem(TUCKED_STORAGE_KEY) || 'null');
     if (saved && (saved.side === 'left' || saved.side === 'right')) tuckPanel(saved.side, Number(saved.top) || 0);
