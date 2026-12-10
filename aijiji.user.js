@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         愛吉吉
 // @namespace    local.auto-clicker
-// @version      6.86
+// @version      6.87
 // @description  原地狩獵，可輔助移動到目標關卡（含子區域與地形切換）；可鍛造；體力與血條低時輔助用道具補給；統計戰鬥傷害、治療、控制、擊殺
 // @match        https://myteam.swordgale.online/*
 // @grant        none
@@ -21163,7 +21163,9 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     const settings = readSettingsFromPanel();
     const full = Number(hero[group.fullField]) || 0;
     if (!full) return hero;
-    const estimate = estimateForgeMinutes(type, recipe, hero.id);
+    // 測名、合金測試的配方是「鐵礦×3、…」文字，估時間要拆成 [名稱, 數量]
+    const materials = Array.isArray(recipe) ? recipe : parseRecipe(String(recipe || ''));
+    const estimate = materials.length ? estimateForgeMinutes(type, materials, hero.id) : null;
     const need = estimate ? Math.ceil(estimate.minutes * FORGE_STAMINA_PER_MINUTE) : 0;
     const targetValue = Math.min(full, Math.max((full * settings[groupKey(group.id, 'TargetPercent')]) / 100, need));
     if (hero[group.heroField] >= targetValue) return hero;
