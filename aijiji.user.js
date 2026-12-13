@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         愛吉吉
 // @namespace    local.auto-clicker
-// @version      6.89
+// @version      6.90
 // @description  原地狩獵，可輔助移動到目標關卡（含子區域與地形切換）；可鍛造；體力與血條低時輔助用道具補給；統計戰鬥傷害、治療、控制、擊殺
 // @match        https://myteam.swordgale.online/*
 // @grant        none
@@ -14333,8 +14333,11 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
   // 直接移動（回第 1 層）不會一起走，兩邊各自回去，在第 1 層等到同行才出發
   const BOSS_PARTY_FRESH_MILLISECONDS = 5000;
   const BOSS_PARTY_APART_MILLISECONDS = 20000;
+  // 隊友資料沒帶休息完成時間時，最多當對方在休息這麼久，再久就照常提醒
+  const BOSS_PARTY_REST_LIMIT_MILLISECONDS = 30 * 60000;
+  const BOSS_PARTY_AWAY_MILLISECONDS = 60000;
   // report：最近一場戰報裡隊友角色的狀態；signature：有沒有進展，太久沒變就提醒
-  const bossParty = { at: 0, data: null, readingRunId: null, leading: false, apartSince: 0, since: 0, alerted: false, signature: '', report: null, holding: '', blindAlerted: false };
+  const bossParty = { at: 0, data: null, readingRunId: null, leading: false, apartSince: 0, since: 0, alerted: false, signature: '', report: null, holding: '', blindAlerted: false, restSince: 0, stepAt: 0 };
 
   // 目標被避難、換點改走的期間（away）照那邊的走，不管隊友
   function bossPartyOn(settings) {
@@ -14410,6 +14413,21 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     return Number(dashboard.profile && dashboard.profile.id) < Number(data.teammate.id);
   }
 
+  // 休息或復活時位置和冷卻都不會變，不算沒有進展；完成時間過了還不動，才從那時候開始算
+  function noteBossPartyRest(data) {
+    const alive = (data.heroes || []).filter((hero) => !hero.perished && (Number(hero.hp) > 0 || Number(hero.actionState) === 3));
+    const resting = alive.length > 0 && alive.every((hero) => [2, 3].includes(Number(hero.actionState)));
+    if (!resting) {
+      bossParty.restSince = 0;
+      return false;
+    }
+    if (!bossParty.restSince) Object.assign(bossParty, { restSince: Date.now(), since: Date.now(), alerted: false });
+    const until = Math.max(0, ...alive.map((hero) => serverTimeToLocal(hero.actionCompleteTime) || 0));
+    if (until) bossParty.since = Math.max(bossParty.since, until);
+    else if (Date.now() - bossParty.restSince < BOSS_PARTY_REST_LIMIT_MILLISECONDS) bossParty.since = Date.now();
+    return true;
+  }
+
   function waitBossParty(settings, reason) {
     const minutes = (Date.now() - bossParty.since) / 60000;
     const limit = Math.max(5, Number(settings.partyWaitAlertMinutes) || 5);
@@ -14460,7 +14478,9 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
       Object.assign(bossParty, { at: 0, since: 0, apartSince: 0, signature: '' });
       return false;
     }
-    if (!bossParty.since) bossParty.since = Date.now();
+    // 自己休息完回來，離開的那段時間不能算成對方沒有進展
+    if (!bossParty.since || Date.now() - bossParty.stepAt > BOSS_PARTY_AWAY_MILLISECONDS) bossParty.since = Date.now();
+    bossParty.stepAt = Date.now();
     // 回第 1 層各走各的
     if (run.phase === 'down') return false;
     if (bossParty.leading && state.huntInfo && waitForHuntCooldown(settings, null)) return true;
@@ -14475,9 +14495,11 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     if (signature !== bossParty.signature) Object.assign(bossParty, { signature, since: Date.now(), alerted: false });
     const who = (data.teammate && data.teammate.nickname) || String(settings.bossLoopMate || '').trim() || '隊友';
     if (!data.teammate || !Array.isArray(data.heroes)) return waitBossParty(settings, partyPoll.name ? `等 ${who} 也把隊友設成你` : '還沒設隊友，請填隊友暱稱');
+    const mateResting = noteBossPartyRest(data);
     const back = bossLoopStart(settings, area);
     const atStart = bossLoopHere(back.area) === back.stage;
     if (!data.huntTogether) {
+      if (mateResting && Number(data.huntZone) === Number(info.huntZone) && Number(data.huntStage) === stage) return waitBossParty(settings, `第 ${stage} 層，${who} 的角色休息中，等對方休息完`);
       if (atStart) return waitBossParty(settings, `在 ${back.area} ${back.stage} 層等 ${who}`);
       if (!bossParty.apartSince) bossParty.apartSince = Date.now();
       // 剛好讀到兩邊位置更新的空檔也會像沒走在一起，多看幾次才算
@@ -14496,7 +14518,7 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     const missing = watchedNames.filter((name) => !team.some((hero) => String(hero.name).trim() === name || String(hero.id) === name));
     if (checking && atStart && missing.length) return waitBossParty(settings, `兩邊隊伍都找不到要檢查的角色「${missing.join('、')}」，先不出發`);
     bossParty.leading = bossPartyLeads(settings, data);
-    if (!bossParty.leading) return waitBossParty(settings, `第 ${stage} 層，跟著 ${who} 走（由對方帶隊）`);
+    if (!bossParty.leading) return waitBossParty(settings, mateResting ? `第 ${stage} 層，${who} 的角色休息中，等對方休息完` : `第 ${stage} 層，跟著 ${who} 走（由對方帶隊）`);
     const busy = data.heroes.filter((hero) => Number(hero.actionState) && !ignoredDeadTeammate(settings, hero));
     if (busy.length) return waitBossParty(settings, `${who} 的 ${busy.map((hero) => hero.name).join('、')} 還沒閒下來`);
     // 剛讀到的隊友資料直接給「等隊友補好」用，不用再問一次
