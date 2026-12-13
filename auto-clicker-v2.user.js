@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         愛吉吉
 // @namespace    local.auto-clicker
-// @version      6.88
+// @version      6.89
 // @description  原地狩獵，可輔助移動到目標關卡（含子區域與地形切換）；可鍛造；體力與血條低時輔助用道具補給；統計戰鬥傷害、治療、控制、擊殺
 // @match        https://myteam.swordgale.online/*
 // @grant        none
@@ -541,6 +541,13 @@
     bossLoopDoneArea: '',
     bossLoopDoneNumber: 1,
     bossLoopSerious: false,
+    // 兩人一起刷：兩邊填一樣的設定，一邊負責按、另一邊跟著走
+    bossLoopParty: false,
+    bossLoopMate: '',
+    bossLoopRole: 'auto',
+    bossLoopCheckStage: 0,
+    bossLoopCheckHeroes: '',
+    bossLoopCheckStatuses: '失明',
     // 探索地圖：「沼澤地、岩洞 38」一張張往上走，記每層能進的分岔
     exploreEnabled: false,
     exploreAreas: '',
@@ -1560,6 +1567,15 @@
       <div class="hint">分支地圖（例如冰原雪域）退不回母地圖，回起點一律直接移動回最上層大區（例如黑暗山洞）的起點層，再一路走回分支；起點層、頂層都照遊戲顯示的層數填（分支接著母地圖算）</div>
       <div class="row">刷 ${numberInput('bossLoopRounds', 'min="1"')} 圈後去 ${escapeTargetHtml('bossLoopDone')}</div>
       <div class="hint">刷完要去的地方不設定＝留在頂層原地狩獵</div>
+      <label class="row"><input data-field="bossLoopParty" type="checkbox" style="flex:none;width:auto"> <b>兩人一起刷</b>（兩邊都要裝插件、填一樣的設定）</label>
+      <div class="row">隊友暱稱<input data-field="bossLoopMate" placeholder="對方的暱稱" style="flex:1;min-width:0"></div>
+      <div class="row">誰帶隊 <select data-field="bossLoopRole" style="width:150px;flex:none;padding:2px;color:#fff;background:#2a2a30;border:1px solid #44444c;border-radius:5px"><option value="auto">輔助決定</option><option value="lead">我帶隊</option><option value="follow">對方帶隊</option></select></div>
+      <div class="row">在第 ${numberInput('bossLoopCheckStage', 'min="0"')} 層檢查負面狀態（0＝不檢查）</div>
+      <div class="row">檢查角色<input data-field="bossLoopCheckHeroes" placeholder="角色名稱，用、分開（自己或隊友的都可以）" style="flex:1;min-width:0"></div>
+      <div class="row">不能有<input data-field="bossLoopCheckStatuses" placeholder="失明" style="flex:1;min-width:0"></div>
+      <div class="hint">不用雲端：兩邊各自看遊戲的隊友資料。王在 65 層、打完到 66 層就把上面的頂層填 66。到頂層後兩邊各自直接回第 1 層，等對方到了、角色補好才出發；起點固定第 1 層，「頂層再打幾場」「怎麼回起點」不作用。途中沒有走在一起，就各自回第 1 層重新會合</div>
+      <div class="hint">只有帶隊的那邊會按前行，另一邊只補給、換裝、跟著走。「輔助決定」＝檢查角色是誰的就由誰帶隊（自己的狀態看得最準），兩邊都有或都沒有就由帳號編號小的帶。兩邊的檢查角色要填一樣；自己選的話，一邊選「我帶隊」、另一邊選「對方帶隊」</div>
+      <div class="hint">檢查的角色有「不能有」的狀態時，會在那層原地狩獵到消失才往上；沒列的角色有也不管。兩人一起刷時，「不能有」的狀態不會觸發異常提醒和暫停</div>
       <div data-role="boss-loop-status" class="hint"></div>
       <div class="row"><span class="hint" style="flex:1">要從第 1 圈重新算可以清掉進度</span><button data-action="boss-loop-reset">清除刷王進度</button></div>
       <label class="row"><input data-field="bossLoopSerious" type="checkbox" style="flex:none;width:auto"> <b>認真模式</b>：刷王期間照經驗加倍模式的速度打</label>
@@ -6826,6 +6842,7 @@
   function checkHeroConditionsUntimed(heroes, settings) {
     const alertLevel = Number(settings.statusAlertLevel) || 0;
     const pauseLevel = Number(settings.statusPauseLevel) || 0;
+    const bossPartyActive = bossPartyOn(settings);
     const active = new Set();
     const pauseTexts = [];
     const alertTexts = [];
@@ -6834,6 +6851,8 @@
         const key = `${hero.id}:${condition.name}:${condition.severity}`;
         active.add(key);
         if (notifiedConditions.has(key) || huntCurePending(settings, hero, condition)) return;
+        // 兩人刷王會在檢查層等它消失，這裡一暫停就離隊了
+        if (bossPartyActive && bossPartyBlocksStatus(settings, condition)) return;
         const delay = statusDelayBattles(settings, condition);
         const battles = conditionBattles.get(`${hero.id}:${condition.name}`) || 0;
         if (delay && battles < delay) return;
@@ -7115,6 +7134,7 @@
         console.error(`[愛吉吉] 戰報處理「${label}」失敗`, error);
       }
     };
+    record('兩人刷王', () => settings.bossLoopParty && noteBossPartyReport(data, url));
     record('戰鬥統計', () => (settings.combatEnabled || settings.skillDexEnabled) && recordBattleFromApi(data.report, settings));
     record('地圖事件', () => settings.mapEventsEnabled && noticeMapEvents(data.report, data.huntInfo));
     record('隊友耐久', () => data.report && noticeTeamDurReports([data.report]));
@@ -12543,6 +12563,8 @@
   }
 
   function waitForTeammateReady(settings) {
+    // 兩人一起刷王一定要同行，隊友出狀況時不能離隊自己打
+    if (bossPartyOn(settings)) settings = { ...settings, partyRequired: true, partyWaitEnabled: true };
     // 只看 huntInfo 會漏（見 withKnownTeammate），看起來沒組隊時也每分鐘問一次 /api/teammate 確認
     const required = Boolean(settings.partyRequired);
     if (!required && (!settings.partyWaitEnabled || (!inPartyNow() && Date.now() < partyWait.soloUntil))) {
@@ -13656,6 +13678,7 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
       if (apiHunt) {
         if (pauseIfApiTeamInDanger(settings)) return;
         if (restartIfTargetChanged(settings)) return;
+        if (bossPartyStep(settings)) return;
         const move = bossLoopJump(settings) || planApiMove(settings);
         if (move && move.problem) {
           setStatus(`移動：${move.problem}`);
@@ -13884,7 +13907,8 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     const areas = configuredAreas(settings);
     let root = area;
     for (let depth = 0; root && root.parent && depth < AREA_COUNT; depth++) root = areas.find((other) => other.name === root.parent);
-    return { area: (root || area).name, stage: Math.max(1, Number(settings.bossLoopBottom) || 1) };
+    // 兩人一起刷時各自直接移動回去，一定落在第 1 層
+    return { area: (root || area).name, stage: settings.bossLoopParty ? 1 : Math.max(1, Number(settings.bossLoopBottom) || 1) };
   }
 
   function bossLoopHere(areaName) {
@@ -13892,6 +13916,10 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     if (!info || info.huntZone === undefined || state.apiMoving) return 0;
     const here = loadPlaces().zones[Number(info.huntZone)] || info.zoneName;
     return here === areaName ? Number(info.huntStage) || 0 : 0;
+  }
+
+  function bossLoopTopHunts(settings) {
+    return settings.bossLoopParty ? 0 : Number(settings.bossLoopTopHunts) || 0;
   }
 
   function bossLoopLog(message) {
@@ -13915,7 +13943,7 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     const area = bossLoopArea(settings);
     const back = area ? bossLoopStart(settings, area) : { area: '', stage: 1 };
     const way = run.phase === 'up' ? `往上走到 ${settings.bossLoopArea} ${settings.bossLoopTop} 層` : `回 ${back.area} ${back.stage} 層`;
-    const topHunts = run.phase === 'up' && settings.bossLoopTopHunts ? `（頂層已打 ${run.topDone}/${settings.bossLoopTopHunts}）` : '';
+    const topHunts = run.phase === 'up' && bossLoopTopHunts(settings) ? `（頂層已打 ${run.topDone}/${bossLoopTopHunts(settings)}）` : '';
     const away = run.away && run.target
       ? `（目標被改走，暫停中；改回 ${run.target.area} ${run.target.stage} 層或 ${BOSS_LOOP_RECLAIM_MINUTES} 分鐘後沒人帶回去就繼續）`
       : '';
@@ -13977,8 +14005,8 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
         return retarget(run.target.area, run.target.stage, run);
       }
     }
-    if (run.phase === 'up' && bossLoopHere(area.name) === top) {
-      if (run.topDone < settings.bossLoopTopHunts) return false;
+    if (run.phase === 'up' && (bossLoopHere(area.name) === top || (settings.bossLoopParty && bossLoopHere(area.name) > top))) {
+      if (run.topDone < bossLoopTopHunts(settings)) return false;
       run.laps++;
       run.topDone = 0;
       if (run.laps >= settings.bossLoopRounds) {
@@ -14290,6 +14318,7 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
   // 分支本來就會被移動規劃直接移動出去，不用這裡。伺服器拒絕過直接移動就改回一層層後退
   function bossLoopJump(settings) {
     const run = readJsonStorage(BOSS_LOOP_STATE_KEY, null);
+    if (bossPartyOn(settings) && run.phase === 'down') return bossPartyJump(settings);
     if (!settings.bossLoopEnabled || !run || run.phase !== 'down' || settings.bossLoopReturn !== 'jump' || state.apiDirectMoveFailed) return null;
     const area = bossLoopArea(settings);
     if (!area || area.parent) return null;
@@ -14297,6 +14326,198 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     const zoneId = zoneIdByName(loadPlaces(), area.name);
     if (here <= bossLoopStart(settings, area).stage || here <= 1 || zoneId === null) return null;
     return { from: `刷王：${area.name} ${here}`, label: `直接回${area.name} 1`, path: `/api/move/${zoneId}` };
+  }
+
+  // 兩人一起刷王：兩個帳號不同主人、不同電腦，不靠雲端傳話，各自讀 /api/teammate（對方在哪、有沒有同行、角色血量）。
+  // 同地點組隊時狩獵和岔路會一起走，所以只能有一邊按：兩邊都按的話，位置還沒更新的那邊會多按一次前行，直接衝過檢查層。
+  // 直接移動（回第 1 層）不會一起走，兩邊各自回去，在第 1 層等到同行才出發
+  const BOSS_PARTY_FRESH_MILLISECONDS = 5000;
+  const BOSS_PARTY_APART_MILLISECONDS = 20000;
+  // report：最近一場戰報裡隊友角色的狀態；signature：有沒有進展，太久沒變就提醒
+  const bossParty = { at: 0, data: null, readingRunId: null, leading: false, apartSince: 0, since: 0, alerted: false, signature: '', report: null, holding: '', blindAlerted: false };
+
+  // 目標被避難、換點改走的期間（away）照那邊的走，不管隊友
+  function bossPartyOn(settings) {
+    if (!settings.bossLoopEnabled || !settings.bossLoopParty) return false;
+    const run = readJsonStorage(BOSS_LOOP_STATE_KEY, null);
+    return Boolean(run && !run.away);
+  }
+
+  function bossPartyJump(settings) {
+    const area = bossLoopArea(settings);
+    if (!area) return null;
+    const back = bossLoopStart(settings, area);
+    const here = bossLoopHere(back.area);
+    const zoneId = zoneIdByName(loadPlaces(), back.area);
+    if (here <= 1 || zoneId === null) return null;
+    const from = `刷王：${back.area} ${here}`;
+    // 一層層後退會打怪，又要兩個人同行，所以直接移動不行就先回城再過去
+    if (state.apiDirectMoveFailed) return { from, label: '回城', path: '/api/move/0' };
+    return { from, label: `直接回${back.area} 1`, path: `/api/move/${zoneId}` };
+  }
+
+  function bossPartyBlocksStatus(settings, status) {
+    const text = `${status.classification || status.level || ''}${status.name || ''}`;
+    return playerNameList(settings.bossLoopCheckStatuses).some((name) => text.includes(name));
+  }
+
+  function bossPartyWatched(settings, heroes) {
+    const names = playerNameList(settings.bossLoopCheckHeroes);
+    return heroes.filter((hero) => names.includes(String(hero.name).trim()) || (hero.id !== undefined && names.includes(String(hero.id))));
+  }
+
+  // 隊友的狀態只有戰報看得到；前行那場之後可能還會變，所以只認在檢查層原地打的那場
+  function noteBossPartyReport(data, url) {
+    const report = data.report;
+    const ownId = dashboard.profile && String(dashboard.profile.id);
+    if (!report || !Array.isArray(report.a) || !data.huntInfo) return;
+    bossParty.report = {
+      stage: Number(data.huntInfo.huntStage) || 0,
+      inPlace: !/[?&]type=/.test(String(url)),
+      hasStatuses: report.a.some((fighter) => fighter && Array.isArray(fighter.statuses)),
+      heroes: report.a.filter((fighter) => fighter && String(fighter.ownerId) !== ownId),
+    };
+  }
+
+  // 回傳空字串＝可以往上；不是空字串就是還要在這層原地狩獵的原因
+  function bossPartyHoldReason(settings, data, stage) {
+    const found = [];
+    const look = (hero, statuses, who) =>
+      statuses.filter((status) => status && bossPartyBlocksStatus(settings, status)).forEach((status) => found.push(`${who}${hero.name} ${status.classification || ''}${status.name}`));
+    bossPartyWatched(settings, huntTeam()).forEach((hero) => look(hero, Array.isArray(hero.statuses) ? hero.statuses : [], ''));
+    const theirs = bossPartyWatched(settings, data.heroes);
+    const fromReport = theirs.filter((hero) => !Array.isArray(hero.statuses));
+    theirs.filter((hero) => Array.isArray(hero.statuses)).forEach((hero) => look(hero, hero.statuses, '隊友的'));
+    const report = bossParty.report;
+    const seen = report && report.inPlace && report.stage === stage;
+    if (seen) fromReport.forEach((hero) => look(hero, (report.heroes.find((fighter) => fighter.name === hero.name) || {}).statuses || [], '隊友的'));
+    if (found.length) return `${found.join('、')} 還在`;
+    if (!fromReport.length) return '';
+    if (!seen) return `先打一場看隊友的 ${fromReport.map((hero) => hero.name).join('、')} 有沒有負面狀態`;
+    if (report.hasStatuses) return '';
+    if (!bossParty.blindAlerted) {
+      bossParty.blindAlerted = true;
+      alertUser(`兩人刷王：戰報沒有寫隊友角色的狀態，看不出 ${fromReport.map((hero) => hero.name).join('、')} 有沒有負面狀態，先留在第 ${stage} 層；請改由對方帶隊`);
+    }
+    return '看不到隊友角色的狀態（請改由對方帶隊）';
+  }
+
+  function bossPartyLeads(settings, data) {
+    if (settings.bossLoopRole !== 'auto') return settings.bossLoopRole === 'lead';
+    const mine = bossPartyWatched(settings, huntTeam()).length > 0;
+    const theirs = bossPartyWatched(settings, data.heroes).length > 0;
+    if (mine !== theirs) return mine;
+    return Number(dashboard.profile && dashboard.profile.id) < Number(data.teammate.id);
+  }
+
+  function waitBossParty(settings, reason) {
+    const minutes = (Date.now() - bossParty.since) / 60000;
+    const limit = Math.max(5, Number(settings.partyWaitAlertMinutes) || 5);
+    setStatus(`［兩人刷王］${reason}${minutes >= 1 ? `（${Math.floor(minutes)} 分鐘沒有進展）` : ''}`);
+    if (!bossParty.alerted && minutes >= limit) {
+      bossParty.alerted = true;
+      alertUser(`兩人刷王 ${Math.floor(minutes)} 分鐘沒有進展：${reason}。請看對方插件有沒有在執行、兩邊設定是不是一樣；這邊會繼續等`);
+    }
+    bossParty.at = 0;
+    state.timerId = planTick(() => tick(settings), randomGap(5000, 9000));
+    return true;
+  }
+
+  async function readBossParty(settings) {
+    const runId = state.runId;
+    bossParty.readingRunId = runId;
+    try {
+      await myProfile();
+      await refreshHeroStats();
+      state.heroStatsAt = Date.now();
+      let data = (await requestGameApi(TEAMMATE_API)) || {};
+      const mate = String(settings.bossLoopMate || '').trim();
+      const current = (data.teammate && data.teammate.nickname) || partyPoll.name;
+      // 任一邊暫停過會離隊，繼續時自己設回來
+      if (mate && current !== mate && runId === state.runId) {
+        await setTeammate(mate);
+        bossLoopLog(`已把隊友設成 ${mate}`);
+        data = (await requestGameApi(TEAMMATE_API)) || {};
+      }
+      if (runId !== state.runId) return;
+      bossParty.data = data;
+      bossParty.at = Date.now();
+      state.timerId = planTick(() => tick(settings), randomGap(300, 800));
+    } catch (error) {
+      if (runId !== state.runId) return;
+      if (error.captchaRequired) pauseForCaptcha(settings);
+      else waitBossParty(settings, `讀不到組隊狀態（${error.message}）`);
+    } finally {
+      if (bossParty.readingRunId === runId) bossParty.readingRunId = null;
+    }
+  }
+
+  // 回傳 true＝這一步不用再往下走（已排好下一步）；false＝照原本的移動規劃走
+  function bossPartyStep(settings) {
+    const run = bossPartyOn(settings) ? readJsonStorage(BOSS_LOOP_STATE_KEY, null) : null;
+    const area = run && bossLoopArea(settings);
+    if (!area) {
+      Object.assign(bossParty, { at: 0, since: 0, apartSince: 0, signature: '' });
+      return false;
+    }
+    if (!bossParty.since) bossParty.since = Date.now();
+    // 回第 1 層各走各的
+    if (run.phase === 'down') return false;
+    if (bossParty.leading && state.huntInfo && waitForHuntCooldown(settings, null)) return true;
+    if (!state.huntInfo || Date.now() - bossParty.at > BOSS_PARTY_FRESH_MILLISECONDS) {
+      if (bossParty.readingRunId !== state.runId) readBossParty(settings);
+      return true;
+    }
+    const data = bossParty.data;
+    const info = state.huntInfo;
+    const stage = Number(info.huntStage) || 0;
+    const signature = [info.huntZone, stage, info.huntAvailableAt, data.huntAvailableAt, data.huntTogether].join('|');
+    if (signature !== bossParty.signature) Object.assign(bossParty, { signature, since: Date.now(), alerted: false });
+    const who = (data.teammate && data.teammate.nickname) || String(settings.bossLoopMate || '').trim() || '隊友';
+    if (!data.teammate || !Array.isArray(data.heroes)) return waitBossParty(settings, partyPoll.name ? `等 ${who} 也把隊友設成你` : '還沒設隊友，請填隊友暱稱');
+    const back = bossLoopStart(settings, area);
+    const atStart = bossLoopHere(back.area) === back.stage;
+    if (!data.huntTogether) {
+      if (atStart) return waitBossParty(settings, `在 ${back.area} ${back.stage} 層等 ${who}`);
+      if (!bossParty.apartSince) bossParty.apartSince = Date.now();
+      // 剛好讀到兩邊位置更新的空檔也會像沒走在一起，多看幾次才算
+      if (Number(info.huntZone) !== 0 && Date.now() - bossParty.apartSince < BOSS_PARTY_APART_MILLISECONDS) return waitBossParty(settings, `跟 ${who} 不在同一層，再確認一次`);
+      bossParty.apartSince = 0;
+      bossLoopLog(`沒有跟 ${who} 走在一起，回 ${back.area} ${back.stage} 層會合`);
+      writeBossLoopState({ ...run, phase: 'down', topDone: 0, target: { area: back.area, stage: back.stage }, away: false });
+      setTrainTarget(back.area, back.stage);
+      state.timerId = planTick(() => tick(), 0);
+      return true;
+    }
+    bossParty.apartSince = 0;
+    const watchedNames = playerNameList(settings.bossLoopCheckHeroes);
+    const checking = Number(settings.bossLoopCheckStage) > 0 && watchedNames.length > 0;
+    const team = [...huntTeam(), ...data.heroes];
+    const missing = watchedNames.filter((name) => !team.some((hero) => String(hero.name).trim() === name || String(hero.id) === name));
+    if (checking && atStart && missing.length) return waitBossParty(settings, `兩邊隊伍都找不到要檢查的角色「${missing.join('、')}」，先不出發`);
+    bossParty.leading = bossPartyLeads(settings, data);
+    if (!bossParty.leading) return waitBossParty(settings, `第 ${stage} 層，跟著 ${who} 走（由對方帶隊）`);
+    const busy = data.heroes.filter((hero) => Number(hero.actionState) && !ignoredDeadTeammate(settings, hero));
+    if (busy.length) return waitBossParty(settings, `${who} 的 ${busy.map((hero) => hero.name).join('、')} 還沒閒下來`);
+    // 剛讀到的隊友資料直接給「等隊友補好」用，不用再問一次
+    partyWait.data = data;
+    partyWait.checkedAt = Date.now();
+    bossParty.at = 0;
+    const atCheck = checking && Number(info.huntZone) !== 0 && stage === Number(settings.bossLoopCheckStage);
+    if (!atCheck) {
+      bossParty.report = null;
+      bossParty.holding = '';
+      return false;
+    }
+    const hold = bossPartyHoldReason(settings, data, stage);
+    if (hold !== bossParty.holding) {
+      bossParty.holding = hold;
+      bossLoopLog(hold ? `第 ${stage} 層原地狩獵：${hold}` : `第 ${stage} 層檢查過了，繼續往上`);
+    }
+    if (!hold) return false;
+    if (waitForBusyHuntTeam(settings) || waitForTeammateReady(settings) || waitForHuntCooldown(settings, null)) return true;
+    huntByApi(settings, '');
+    return true;
   }
 
   function noteBossLoopTopHunt() {
