@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         愛吉吉
 // @namespace    local.auto-clicker
-// @version      6.90
+// @version      6.91
 // @description  原地狩獵，可輔助移動到目標關卡（含子區域與地形切換）；可鍛造；體力與血條低時輔助用道具補給；統計戰鬥傷害、治療、控制、擊殺
 // @match        https://myteam.swordgale.online/*
 // @grant        none
@@ -12563,8 +12563,8 @@
   }
 
   function waitForTeammateReady(settings) {
-    // 兩人一起刷王一定要同行，隊友出狀況時不能離隊自己打
-    if (bossPartyOn(settings)) settings = { ...settings, partyRequired: true, partyWaitEnabled: true };
+    // 兩人一起刷王一定要同行，隊友出狀況時不能離隊自己打；等多久都不提醒，理由見 waitBossParty
+    if (bossPartyOn(settings)) settings = { ...settings, partyRequired: true, partyWaitEnabled: true, partyWaitAlertMinutes: Infinity };
     // 只看 huntInfo 會漏（見 withKnownTeammate），看起來沒組隊時也每分鐘問一次 /api/teammate 確認
     const required = Boolean(settings.partyRequired);
     if (!required && (!settings.partyWaitEnabled || (!inPartyNow() && Date.now() < partyWait.soloUntil))) {
@@ -14333,11 +14333,9 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
   // 直接移動（回第 1 層）不會一起走，兩邊各自回去，在第 1 層等到同行才出發
   const BOSS_PARTY_FRESH_MILLISECONDS = 5000;
   const BOSS_PARTY_APART_MILLISECONDS = 20000;
-  // 隊友資料沒帶休息完成時間時，最多當對方在休息這麼久，再久就照常提醒
-  const BOSS_PARTY_REST_LIMIT_MILLISECONDS = 30 * 60000;
   const BOSS_PARTY_AWAY_MILLISECONDS = 60000;
-  // report：最近一場戰報裡隊友角色的狀態；signature：有沒有進展，太久沒變就提醒
-  const bossParty = { at: 0, data: null, readingRunId: null, leading: false, apartSince: 0, since: 0, alerted: false, signature: '', report: null, holding: '', blindAlerted: false, restSince: 0, stepAt: 0 };
+  // report：最近一場戰報裡隊友角色的狀態；signature：有沒有進展，狀態列寫等了多久用
+  const bossParty = { at: 0, data: null, readingRunId: null, leading: false, apartSince: 0, since: 0, signature: '', report: null, holding: '', blindAlerted: false, stepAt: 0 };
 
   // 目標被避難、換點改走的期間（away）照那邊的走，不管隊友
   function bossPartyOn(settings) {
@@ -14413,29 +14411,18 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     return Number(dashboard.profile && dashboard.profile.id) < Number(data.teammate.id);
   }
 
-  // 休息或復活時位置和冷卻都不會變，不算沒有進展；完成時間過了還不動，才從那時候開始算
+  // 休息或復活時位置和冷卻都不會變，不算沒有進展
   function noteBossPartyRest(data) {
     const alive = (data.heroes || []).filter((hero) => !hero.perished && (Number(hero.hp) > 0 || Number(hero.actionState) === 3));
     const resting = alive.length > 0 && alive.every((hero) => [2, 3].includes(Number(hero.actionState)));
-    if (!resting) {
-      bossParty.restSince = 0;
-      return false;
-    }
-    if (!bossParty.restSince) Object.assign(bossParty, { restSince: Date.now(), since: Date.now(), alerted: false });
-    const until = Math.max(0, ...alive.map((hero) => serverTimeToLocal(hero.actionCompleteTime) || 0));
-    if (until) bossParty.since = Math.max(bossParty.since, until);
-    else if (Date.now() - bossParty.restSince < BOSS_PARTY_REST_LIMIT_MILLISECONDS) bossParty.since = Date.now();
-    return true;
+    if (resting) bossParty.since = Date.now();
+    return resting;
   }
 
+  // 對方休息、離開、低調作息從這邊分不出來，等再久也只寫在狀態列，不跳提醒
   function waitBossParty(settings, reason) {
     const minutes = (Date.now() - bossParty.since) / 60000;
-    const limit = Math.max(5, Number(settings.partyWaitAlertMinutes) || 5);
     setStatus(`［兩人刷王］${reason}${minutes >= 1 ? `（${Math.floor(minutes)} 分鐘沒有進展）` : ''}`);
-    if (!bossParty.alerted && minutes >= limit) {
-      bossParty.alerted = true;
-      alertUser(`兩人刷王 ${Math.floor(minutes)} 分鐘沒有進展：${reason}。請看對方插件有沒有在執行、兩邊設定是不是一樣；這邊會繼續等`);
-    }
     bossParty.at = 0;
     state.timerId = planTick(() => tick(settings), randomGap(5000, 9000));
     return true;
@@ -14492,7 +14479,7 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     const info = state.huntInfo;
     const stage = Number(info.huntStage) || 0;
     const signature = [info.huntZone, stage, info.huntAvailableAt, data.huntAvailableAt, data.huntTogether].join('|');
-    if (signature !== bossParty.signature) Object.assign(bossParty, { signature, since: Date.now(), alerted: false });
+    if (signature !== bossParty.signature) Object.assign(bossParty, { signature, since: Date.now() });
     const who = (data.teammate && data.teammate.nickname) || String(settings.bossLoopMate || '').trim() || '隊友';
     if (!data.teammate || !Array.isArray(data.heroes)) return waitBossParty(settings, partyPoll.name ? `等 ${who} 也把隊友設成你` : '還沒設隊友，請填隊友暱稱');
     const mateResting = noteBossPartyRest(data);
