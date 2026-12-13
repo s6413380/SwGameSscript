@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         愛吉吉
 // @namespace    local.auto-clicker
-// @version      6.87
+// @version      6.88
 // @description  原地狩獵，可輔助移動到目標關卡（含子區域與地形切換）；可鍛造；體力與血條低時輔助用道具補給；統計戰鬥傷害、治療、控制、擊殺
 // @match        https://myteam.swordgale.online/*
 // @grant        none
@@ -5177,6 +5177,7 @@
         stop('總覽頁按了停止');
         stopForgeRunner('總覽頁按了停止');
         stopMiningRunner('總覽頁按了停止');
+        stopPracticeRunner('總覽頁按了停止');
         return '停止';
       case 'stop-hunt':
         if (state.running && !state.forgeMode) stop('總覽頁停止狩獵');
@@ -7106,22 +7107,32 @@
       countConditionBattles(heroes, data.report);
       checkHeroConditions(heroes, settings);
     }
-    if (settings.combatEnabled || settings.skillDexEnabled) recordBattleFromApi(data.report, settings);
-    if (settings.mapEventsEnabled) noticeMapEvents(data.report, data.huntInfo);
-    if (data.report) noticeTeamDurReports([data.report]);
-    noteRoute(data.huntInfo);
-    recordLootLedger('hunt', data.report);
-    if (data.report) {
+    // 各記各的：其中一項出錯不能讓後面的統計跟著漏記
+    const record = (label, run) => {
+      try {
+        run();
+      } catch (error) {
+        console.error(`[愛吉吉] 戰報處理「${label}」失敗`, error);
+      }
+    };
+    record('戰鬥統計', () => (settings.combatEnabled || settings.skillDexEnabled) && recordBattleFromApi(data.report, settings));
+    record('地圖事件', () => settings.mapEventsEnabled && noticeMapEvents(data.report, data.huntInfo));
+    record('隊友耐久', () => data.report && noticeTeamDurReports([data.report]));
+    record('路線', () => noteRoute(data.huntInfo));
+    record('掉落', () => recordLootLedger('hunt', data.report));
+    record('戰報頁', () => {
+      if (!data.report) return;
       pageReport.hunt = { report: data.report, at: Date.now() };
       rememberHuntReport(data.report);
       renderPageReport();
-    }
-    if (settings.huntStatsEnabled) recordHuntStats(data, requestBody, settings, url);
-    recordActorLoot(data);
-    if (settings.incomeEnabled) {
+    });
+    record('狩獵統計', () => settings.huntStatsEnabled && recordHuntStats(data, requestBody, settings, url));
+    record('誰拿到什麼', () => recordActorLoot(data));
+    record('收益', () => {
+      if (!settings.incomeEnabled) return;
       recordIncome(data);
       if (activeTab === 'income') renderIncome();
-    }
+    });
   }
 
   // 手動換裝時打開裝備欄到按脫下約 2 秒、脫下後挑新裝備再按裝備約 10 秒，照這個節奏等
@@ -7508,6 +7519,11 @@
         if (runId !== state.runId) return;
         if (problem) {
           logItemUse(`[換裝] ${who}脫下了沒穿回去，補穿失敗：${problem}`);
+          // 驗證完會自己接著跑，到時再補穿
+          if (problem.includes(CAPTCHA_PROBLEM)) {
+            pauseForCaptcha(settings);
+            return;
+          }
           pauseWithAlert(`${who}脫下了沒穿回去（${problem}），已暫停（免得空手打）`);
           return;
         }
@@ -7520,6 +7536,8 @@
     }
     return false;
   }
+
+  const CAPTCHA_PROBLEM = '伺服器要求活人驗證';
 
   // 成功回傳空字串，失敗回傳原因；用回應的裝備清單確認真的穿上了
   async function putOnEquipmentByApi(heroId, equipment) {
@@ -7535,7 +7553,7 @@
       state.equipmentsAt = Date.now();
       return '';
     } catch (error) {
-      return `穿上「${equipment.name}」失敗（${error.message}）`;
+      return `穿上「${equipment.name}」失敗（${error.captchaRequired ? CAPTCHA_PROBLEM : error.message}）`;
     }
   }
 
@@ -10176,6 +10194,76 @@
     return null;
   }
 
+  // 裝備附魔發動：「戰馬8的駝駝鳥：火岩鼠！使出打雷開始震動了起來，引發了地震」＝戰馬8 身上叫「駝駝鳥：火岩鼠！使出打雷」的裝備放了地震。
+  // 裝備名是玩家取的，裡面有「使出」「攻擊」、標點或別人的名字都會讓後面的判斷認錯，所以先換成固定記號再解析。
+  // 回傳 { lines：換過記號的戰報, triggers：哪幾行是裝備發動 }
+  const GEAR_MARK = '《裝備》';
+
+  function findGearTriggers(lines, sides) {
+    const gear = (sides && sides.gear) || new Map();
+    const fighters = sides ? [...sides.party, ...sides.enemies] : lines.map((line) => line.match(EXP_PATTERN) || line.match(REMAINING_PATTERN)).filter(Boolean).map((match) => match[1]);
+    const owners = [...new Set(fighters)].sort((first, second) => second.length - first.length);
+    const triggers = [];
+    const masked = lines.map((line, index) => {
+      const owner = owners.find((name) => line.startsWith(`${name}的`));
+      if (!owner) return line;
+      const text = line.slice(owner.length + 1);
+      let equipment = null;
+      let length = 0;
+      (gear.get(owner) || []).forEach((candidate) => {
+        [candidate.name, `${candidate.quality}的${candidate.name}`].forEach((label) => {
+          if (label.length > length && text.startsWith(label)) {
+            equipment = candidate;
+            length = label.length;
+          }
+        });
+      });
+      // 戰報沒帶裝備清單（讀畫面來的）就照句型切
+      const guessed = equipment ? null : text.match(/^(.+)開始[^，]*，引發了/);
+      if (!equipment && !guessed) return line;
+      const name = equipment ? equipment.name : guessed[1];
+      const after = text.slice(equipment ? length : name.length);
+      // 裝備剛好取名「攻擊力」之類，「X的攻擊力提升了」還是一般的增益
+      if (!after || (!/引發了/.test(after) && /^[^，]{0,6}(?:提升|上升|提高|增加|增強|強化|降低|下降|減少)了/.test(after))) return line;
+      const enchantments = (equipment && equipment.enchantments) || {};
+      const known = Object.keys(enchantments).filter((key) => after.includes(key)).sort((first, second) => second.length - first.length)[0];
+      const caused = after.match(/引發了([^，。！!]+)/);
+      const enchant = known || (caused ? caused[1].trim() : '');
+      const level = known && Number(enchantments[known]) ? `+${enchantments[known]}` : '';
+      triggers[index] = {
+        owner,
+        skill: `${enchant || '裝備效果'}${level}｜${name}`,
+        // 圖鑑照卡片種類記、跟別人共用，每件裝備名字不同，只留附魔名稱才合得起來
+        dexSkill: enchant ? `附魔：${enchant}` : '裝備效果',
+      };
+      return `${owner}的${GEAR_MARK}${after}`;
+    });
+    return { lines: masked, triggers };
+  }
+
+  // 裝備發動後面沒縮排、直接寫「狐蝠3受到 120 點傷害」的也是它打的；「因中毒受到」是之前留下的，不算
+  function isGearDamageLine(line, damaged) {
+    return damaged === 'b' && ANY_DAMAGE_PATTERN.test(line) && /^[^，因]*受到/.test(line);
+  }
+
+  // 戰報裡每個角色身上的裝備；附魔沒帶的話用自己的裝備清單補
+  function reportGear(report) {
+    const gear = new Map();
+    [report.a, report.b].forEach((side) =>
+      (Array.isArray(side) ? side : []).forEach((fighter) => {
+        if (!fighter || !fighter.name || !Array.isArray(fighter.equipments)) return;
+        const list = fighter.equipments
+          .filter((equipment) => equipment && equipment.name)
+          .map((equipment) => {
+            const own = equipment.enchantments ? null : state.equipments.filter((item) => item.name === equipment.name && item.type === equipment.type && item.enchantments).sort((first, second) => Boolean(second.equipped) - Boolean(first.equipped))[0];
+            return { name: String(equipment.name), quality: equipment.quality || '', enchantments: equipment.enchantments || (own && own.enchantments) || {} };
+          });
+        gear.set(fighter.name, [...(gear.get(fighter.name) || []), ...list]);
+      })
+    );
+    return gear;
+  }
+
   // 我方＝戰後拿到經驗值的人；全滅時沒有經驗值，改用戰後還活著的人。
   // 其他名字從被擊中、被擊殺、被攻擊的描述收集，用來認出每行開頭是誰
   // API 戰報直接給敵我名單（a 我方、b 敵方），就不用從結算的文字猜
@@ -10273,7 +10361,8 @@
   // 我方角色只有緊接在自己被打中／被治療那行後面才算狀態，否則像「王剛做了一道麻婆豆腐」會被當成王剛被打後的反應。
   // indented 有給時（逐行讀得到縮排），縮排的子行一律屬於上面那行出手的人，不用再猜。
   // sides 是 API 戰報才有的：敵我名單，和每行是哪一方受傷（damaged[index]：'a' 我方、'b' 敵方）
-  function parseBattle(lines, indented = null, sides = null) {
+  function parseBattle(reportLines, indented = null, sides = null) {
+    const { lines, triggers } = findGearTriggers(reportLines, sides);
     const combatants = collectCombatants(lines, sides);
     const damaged = sides ? sides.damaged : [];
     const { party, leadingName, otherNames } = combatants;
@@ -10282,6 +10371,7 @@
     let actor = null;
     let skill = '';
     let skillCounted = false;
+    let gearActive = false;
     let targets = new Set();
     let lastTarget = null;
     // 提到我方角色、有傷害或恢復數字，卻沒有算進任何我方角色的行，記下來讓使用者把整份戰報拿來調整判斷
@@ -10293,6 +10383,7 @@
       actor = name;
       skill = fixedSkill || (name ? skillName(line, name, otherNames(line, name)) : '');
       skillCounted = false;
+      gearActive = false;
       targets = new Set();
       lastTarget = null;
       if (name && party.has(name)) {
@@ -10329,7 +10420,44 @@
       if (name && party.has(name) && !isIndented) return name;
       return members[actor] ? actor : null;
     };
+    // 同一行後半段描述敵人狀態（例如「綠水靈1因害怕攻擊力降低了」）也算控制；描述我方變強算增益，敵人變強不算
+    const creditClauses = (line) =>
+      line.split('，').slice(1).forEach((clause) => {
+        const subject = leadingName(clause);
+        if (!subject || /傷害|沒有/.test(clause)) return;
+        if (BUFF_PATTERN.test(clause)) {
+          if (party.has(subject)) credit('buffs');
+        } else if (!party.has(subject)) credit('controls');
+      });
+    const creditHealing = (healer, healText) => {
+      for (const amount of healText.matchAll(HEAL_AMOUNT_PATTERN)) {
+        const field = amount[2] === '體力' ? 'staminaHealing' : 'healthHealing';
+        if (members[healer]) members[healer][field] += toNumber(amount[1]);
+      }
+    };
+    // 裝備發動算穿的人出手；沒造成傷害也記一次，才看得到發動過幾次
+    const handleGear = (line, index, { owner, skill: gearSkill }) => {
+      startAction(line, owner, gearSkill);
+      gearActive = true;
+      const skills = members[owner].skills;
+      (skills[skill] || (skills[skill] = emptyStats(SKILL_FIELDS))).casts++;
+      skillCounted = true;
+      if (damaged[index] !== 'a') creditDamage(line, damaged[index] === 'b' ? ANY_DAMAGE_PATTERN : DAMAGE_PATTERN);
+      if (cleanser(line, owner, false)) credit('cleanses');
+      const healText = isRepairLine(line) ? undefined : line.split('恢復了')[1];
+      if (healText !== undefined) creditHealing(owner, healText);
+      if (BUFF_PATTERN.test(line.split('，')[0])) credit('buffs');
+      creditClauses(line);
+    };
     const handleLine = (line, index) => {
+      if (triggers[index] && party.has(triggers[index].owner)) {
+        handleGear(line, index, triggers[index]);
+        return;
+      }
+      if (gearActive && isGearDamageLine(line, damaged[index])) {
+        creditDamage(line, ANY_DAMAGE_PATTERN);
+        return;
+      }
       // 縮排在出手那行底下、又是敵方受傷：不管寫法（擊中、第 N 擊…）都是上面那個人打的
       if (indented && indented[index] && damaged[index] === 'b') {
         creditDamage(line, ANY_DAMAGE_PATTERN);
@@ -10378,10 +10506,7 @@
           healer = sourceLine ? leadingName(sourceLine) : name || actor;
           if (sourceLine && healer !== actor) startAction(sourceLine, healer);
         }
-        for (const amount of healText.matchAll(HEAL_AMOUNT_PATTERN)) {
-          const field = amount[2] === '體力' ? 'staminaHealing' : 'healthHealing';
-          if (members[healer]) members[healer][field] += toNumber(amount[1]);
-        }
+        creditHealing(healer, healText);
         if (name) {
           targets.add(name);
           lastTarget = name;
@@ -10407,14 +10532,7 @@
       }
       startAction(line, name);
       creditDamage(line, damaged[index] === 'b' || /上前保護受到/.test(line) ? ANY_DAMAGE_PATTERN : DAMAGE_PATTERN);
-      // 同一行後半段描述敵人狀態（例如「綠水靈1因害怕攻擊力降低了」）也算控制；描述我方變強算增益，敵人變強不算
-      line.split('，').slice(1).forEach((clause) => {
-        const subject = leadingName(clause);
-        if (!subject || /傷害|沒有/.test(clause)) return;
-        if (BUFF_PATTERN.test(clause)) {
-          if (party.has(subject)) credit('buffs');
-        } else if (!party.has(subject)) credit('controls');
-      });
+      creditClauses(line);
     };
     const partyOutput = () =>
       Object.values(members).reduce((sum, memberStats) => sum + memberStats.damage + memberStats.healthHealing + memberStats.staminaHealing, 0);
@@ -10664,7 +10782,7 @@
     // 群體技能的子行（第 1 擊、第 2 擊…）帶 indent，等同畫面上的縮排，交給解析器算在上面那行出手的人身上
     const indented = messages.map((message) => Boolean(message.indent));
     const names = (side) => (Array.isArray(side) ? side.map((fighter) => fighter && fighter.name).filter(Boolean) : []);
-    const sides = { party: names(report.a), enemies: names(report.b), damaged: messages.map((message) => message.dmged), styles: messages.map((message) => message.s || '') };
+    const sides = { party: names(report.a), enemies: names(report.b), gear: reportGear(report), damaged: messages.map((message) => message.dmged), styles: messages.map((message) => message.s || '') };
     return { lines, indented: indented.some(Boolean) ? indented : null, sides };
   }
 
@@ -10749,16 +10867,16 @@
   function skillDetailsHtml(members, key) {
     const totalDamage = sumMembers(members).damage;
     const sections = Object.entries(members)
-      .filter(([, memberStats]) => memberStats.damage > 0)
+      .filter(([, memberStats]) => Object.keys(memberStats.skills).length > 0)
       .sort(byDamage)
       .map(([name, memberStats]) => {
         const rows = Object.entries(memberStats.skills)
           .sort(byDamage)
           .map(([skill, skillStats]) => `<tr><td>${escapeHtml(skill)}</td><td>${formatAmount(skillStats.damage)}</td>
-            <td>${percentText(skillStats.damage, memberStats.damage)}</td></tr>`)
+            <td>${percentText(skillStats.damage, memberStats.damage)}</td><td>${skillStats.casts}</td></tr>`)
           .join('');
         return `<div style="margin-top:4px"><b>${escapeHtml(name)}</b> ${formatAmount(memberStats.damage)}（佔全隊 ${percentText(memberStats.damage, totalDamage)}）</div>
-          <table class="combat"><tr><th>技能</th><th>傷害</th><th>佔比</th></tr>${rows}</table>`;
+          <table class="combat"><tr><th>技能</th><th>傷害</th><th>佔比</th><th>次數</th></tr>${rows}</table>`;
       })
       .join('');
     return `<details data-skill-details="${key}"><summary>各技能傷害</summary>${sections || '沒有造成傷害'}</details>`;
@@ -10972,7 +11090,8 @@
   }
 
   // 把一場戰報切成一次次出手：[{ actor, skill, entries: [{ line, index }] }]
-  function splitSkillUses(lines, indented, sides) {
+  function splitSkillUses(reportLines, indented, sides) {
+    const { lines, triggers } = findGearTriggers(reportLines, sides);
     const { party, leadingName, otherNames } = collectCombatants(lines, sides);
     const uses = [];
     let current = null;
@@ -10981,6 +11100,16 @@
       uses.push(current);
     };
     lines.forEach((line, index) => {
+      const trigger = triggers[index];
+      if (trigger && party.has(trigger.owner)) {
+        start(trigger.owner, trigger.dexSkill, line, index);
+        current.isGear = true;
+        return;
+      }
+      if (current && current.isGear && isGearDamageLine(line, sides && sides.damaged[index])) {
+        current.entries.push({ line, index });
+        return;
+      }
       if (indented && indented[index]) {
         if (current) current.entries.push({ line, index });
         return;
@@ -12058,6 +12187,12 @@
     }
   }
 
+  // 隊伍數值一起清掉，下一步才會真的重讀；只把時間歸零的話，舊的「移動中／休息中」會讓 tick 又走回完成那一步
+  function forgetHuntTeamStats() {
+    state.heroStats = new Map();
+    state.heroStatsAt = 0;
+  }
+
   async function finishMoveByApi(settings) {
     if (Date.now() < state.apiMoveUntil) {
       const delay = state.apiMoveUntil - Date.now() + finishMoveGap(settings);
@@ -12081,7 +12216,7 @@
       if (runId !== state.runId) return;
       // 可能已經在別處（例如手動）完成了：重讀一次位置再判斷
       state.apiMoving = false;
-      state.heroStatsAt = 0;
+      forgetHuntTeamStats();
       handleApiHuntError(settings, error);
     }
   }
@@ -12416,7 +12551,11 @@
     }
     const runId = state.runId;
     if (!partyWait.data || Date.now() - partyWait.checkedAt > TEAMMATE_FRESH_MILLISECONDS) {
-      if (partyWait.inFlight) return true;
+      if (partyWait.inFlight) {
+        // 上一次開始時送的還沒回來，它回來不會叫醒這一次：自己排下一步
+        state.timerId = planTick(() => tick(settings), randomGap(500, 1000));
+        return true;
+      }
       partyWait.inFlight = true;
       requestGameApi(TEAMMATE_API)
         .then((data) => {
@@ -13194,6 +13333,9 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
       scheduleApiHunt(settings, info);
     } catch (error) {
       if (runId !== state.runId) return;
+      // 可能已經在遊戲裡手動結束休息了：重讀隊伍再判斷
+      state.apiResting = false;
+      forgetHuntTeamStats();
       handleApiHuntError(settings, error);
     }
   }
@@ -13346,6 +13488,14 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     return true;
   }
 
+  // 檢查血量時可能剛把目標換成避難關卡；這一步手上的設定還是舊的，照著走會在原地再打一場，所以用新設定重來
+  function restartIfTargetChanged(settings) {
+    const current = readSettingsFromPanel();
+    if (targetLabel(current) === targetLabel(settings) && current.stageEnabled === settings.stageEnabled) return false;
+    state.timerId = planTick(() => tick(current), 0);
+    return true;
+  }
+
   function tick(...args) {
     return perfTimed('tick', () => tickUntimed(...args));
   }
@@ -13356,6 +13506,7 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     // 每一步都重讀面板：要換裝的角色、可用道具這些清單常在按開始之後才勾，沿用開始時的設定會一直看不到
     const settings = readSettingsFromPanel();
     if (shouldPause(settings)) return;
+    if (restartIfTargetChanged(settings)) return;
     if (ensureModePage(settings)) return;
 
     const apiHunt = isApiHunt(settings);
@@ -13504,6 +13655,7 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
       // 還沒到目標關卡就先移動，不算進原地掛機的次數，到了才開始照常掛機
       if (apiHunt) {
         if (pauseIfApiTeamInDanger(settings)) return;
+        if (restartIfTargetChanged(settings)) return;
         const move = bossLoopJump(settings) || planApiMove(settings);
         if (move && move.problem) {
           setStatus(`移動：${move.problem}`);
@@ -14442,6 +14594,8 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     state.running = true;
     state.forgeMode = forgeMode;
     state.apiMoving = false;
+    // 上次留下的休息狀態不能沿用（停著的時候可能手動結束了）；真的還在休息，讀到隊伍就會重新認出來
+    state.apiResting = false;
     keepRunLock();
     rememberTabRole(forgeMode);
     // 第一輪不點 C，C 只在重新循環時才點
@@ -15412,8 +15566,9 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
             if (response.ok && isHunt) {
               try {
                 handleHuntResponse(JSON.parse(responseText), requestBody, url);
-              } catch {
+              } catch (error) {
                 // 回應格式不對就照舊讀畫面
+                console.error('[愛吉吉] 打怪回應處理失敗', error);
               }
               if (!fromScript && method === 'POST') manualSupplyAfterHunt().catch(() => {});
             }
@@ -18690,6 +18845,8 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
           resolve();
         };
         transaction.onerror = giveUp;
+        // 空間不足是在最後寫入時才中止，只會有 abort、沒有 error；不接的話等資料庫的都會一直等下去
+        transaction.onabort = giveUp;
       });
     });
     if (bigStorage.channel) {
@@ -21042,11 +21199,14 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
   // 同一時間只跑一輪，不然開測時順手跑的那輪和排好的那輪會各開一爐同名的
   async function nameTestTick() {
     if (nameTestRunner.ticking) return;
+    const runId = nameTestRunner.runId;
     nameTestRunner.ticking = true;
     try {
       await nameTestTickOnce();
     } finally {
       nameTestRunner.ticking = false;
+      // 跑到一半停止又重新開始的，替新的那次排
+      if (nameTestRunner.running && runId !== nameTestRunner.runId) scheduleNameTest(randomGap(1000, 3000));
     }
   }
 
@@ -21715,11 +21875,14 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
 
   async function alloyTestTick() {
     if (alloyTestRunner.ticking) return;
+    const runId = alloyTestRunner.runId;
     alloyTestRunner.ticking = true;
     try {
       await alloyTestTickOnce();
     } finally {
       alloyTestRunner.ticking = false;
+      // 跑到一半停止又重新開始的，替新的那次排
+      if (alloyTestRunner.running && runId !== alloyTestRunner.runId) scheduleAlloyTest(randomGap(1000, 3000));
     }
   }
 
@@ -26552,11 +26715,14 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
   // 同一時間只跑一輪：手動收爐叫醒鍛造時，不會跟正在跑的那輪一起開爐
   async function forgeApiTick(initialSettings) {
     if (forgeRunner.ticking) return;
+    const runId = forgeRunner.runId;
     forgeRunner.ticking = true;
     try {
       await forgeApiTickOnce(initialSettings);
     } finally {
       forgeRunner.ticking = false;
+      // 這輪跑到一半被停止又重新開始：新的那次進不來就走了，這裡替它排，不然會顯示執行中卻沒人做事
+      if (forgeRunner.running && runId !== forgeRunner.runId) scheduleForgeRunner(randomGap(1000, 3000));
     }
   }
 
@@ -26761,7 +26927,7 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
   const MINING_LOG_LIMIT = 60;
   // 遊戲角色頁「行動紀錄」讀這個；API 收的也寫進去，遊戲裡看得到
   const GAME_ACTION_RESULTS_KEY = 'miningResults';
-  const miningRunner = { running: false, runId: 0, timerId: null, failures: 0, collected: 0, stoppedReason: '', heroErrors: new Map(), tooManyErrors: '' };
+  const miningRunner = { running: false, ticking: false, runId: 0, timerId: null, failures: 0, collected: 0, stoppedReason: '', heroErrors: new Map(), tooManyErrors: '' };
   const practiceRunner = { running: false, runId: 0, timerId: null, failures: 0, ticking: false, stoppedReason: '', heroErrors: new Map(), tooManyErrors: '' };
 
   function noteMiningHeroError(hero, error, actions, runner = miningRunner) {
@@ -28069,9 +28235,12 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
   }
 
   function runPracticeTick() {
+    if (practiceRunner.ticking) return;
+    const runId = practiceRunner.runId;
     practiceRunner.ticking = true;
     Promise.resolve(practiceTick()).finally(() => {
       practiceRunner.ticking = false;
+      if (practiceRunner.running && runId !== practiceRunner.runId) schedulePracticeRunner(randomGap(1000, 3000));
     });
   }
 
@@ -28159,12 +28328,19 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     backgroundTimer.clearTimeout(miningRunner.timerId);
     const runId = miningRunner.runId;
     miningRunner.timerId = backgroundTimer.setTimeout(() => {
-      if (runId !== miningRunner.runId) return;
-      miningRunner.ticking = true;
-      Promise.resolve(miningTick()).finally(() => {
-        miningRunner.ticking = false;
-      });
+      if (runId === miningRunner.runId) runMiningTick();
     }, delay);
+  }
+
+  // 同一時間只跑一輪（帶工頭的一輪要好幾分鐘）；跑到一半停止又重新開始的，等舊的收完尾再替新的排
+  function runMiningTick() {
+    if (miningRunner.ticking) return;
+    const runId = miningRunner.runId;
+    miningRunner.ticking = true;
+    Promise.resolve(miningTick()).finally(() => {
+      miningRunner.ticking = false;
+      if (miningRunner.running && runId !== miningRunner.runId) scheduleMiningRunner(randomGap(1000, 3000));
+    });
   }
 
   // 改了設定馬上重看一次；正在跑的那輪跑完自己會排下一次，不插隊免得兩輪一起動
@@ -28205,7 +28381,7 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     miningRunner.runId++;
     writeJsonStorage(MINING_LOCK_KEY, { tab: tabKey, at: Date.now() });
     miningLog('開始挖礦');
-    miningTick();
+    runMiningTick();
   }
 
   function stopMiningRunner(message) {
