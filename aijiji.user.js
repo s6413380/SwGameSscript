@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         愛吉吉
 // @namespace    local.auto-clicker
-// @version      6.98
+// @version      6.99
 // @description  原地狩獵，可輔助移動到目標關卡（含子區域與地形切換）；可鍛造；體力與血條低時輔助用道具補給；統計戰鬥傷害、治療、控制、擊殺
 // @match        https://myteam.swordgale.online/*
 // @grant        none
@@ -6782,6 +6782,9 @@
       if (extra) await runUntilDone((resolve) => removeExtraWeaponByApi(settings, extra, { ...options, onDone: resolve }));
       else if (worn) await runUntilDone((resolve) => swapEquipmentByApi(settings, worn, { ...options, onDone: resolve }));
       else await runUntilDone((resolve) => fillEquipmentByApi(settings, missing, { ...options, onDone: resolve }));
+      // 換完還是兩把就當場脫掉，不等下一場打完
+      const leftover = extra || scriptHunting() ? null : findExtraWeapon(settings);
+      if (leftover) await runUntilDone((resolve) => removeExtraWeaponByApi(settings, leftover, { ...options, onDone: resolve }));
     } finally {
       manualSupply.equipping = false;
     }
@@ -6791,6 +6794,7 @@
   // 修練等狩獵以外的升級不會出現在戰鬥回應裡；角色列表（遊戲角色頁、鍛造分頁都會讀）帶全部角色的等級，靠它補抓
   const HERO_LIST_PATTERN = /\/api\/heroes(?:[?#]|$)/;
   const EQUIPMENT_LIST_PATTERN = /\/api\/equipments(?:[?#]|$)/;
+  const EQUIPMENT_WEAR_PATTERN = /\/api\/equipments\/\d+\/(?:equip|unequip)(?:[?#]|$)/;
   const FORGE_START_PATTERN = /\/api\/forge(?:[?#]|$)/;
   const MINING_ACTION_PATTERN = /\/api\/heroes\/(\d+)\/(completeAction|mining\/\d+|rest)(?:[?#]|$)/;
   const FORGE_COMPLETE_PATTERN = /\/api\/heroes\/(\d+)\/complete(?:Forge|Action)(?:[?#]|$)/;
@@ -7493,6 +7497,13 @@
     return extra || (Array.isArray(equipments) ? `清單 ${equipments.length} 件但這件狀態沒變` : '沒有裝備清單');
   }
 
+  // 單持要穿武器前重讀一次清單：人在遊戲裡、別的分頁可能已經先穿了一把，再穿就變兩把。回傳手上那把，空手回傳 null
+  async function singleGripHeldWeapon(settings, heroId, type) {
+    if (!isSingleGripWeapon(settings, heroId, type)) return null;
+    await refreshEquipments().catch(() => {});
+    return state.equipments.find((equipment) => equipment.equipped === heroId && equipPartOf(equipment.type) === EQUIP_PARTS[0]) || null;
+  }
+
   async function swapEquipmentByApi(settings, worn, { onDone = null, isCancelled = null, manual = false } = {}) {
     const runId = state.runId;
     const cancelled = isCancelled || (() => runId !== state.runId);
@@ -7500,6 +7511,14 @@
     const heroId = worn.equipped;
     const hero = state.heroStats.get(heroId);
     const who = `[換裝] ${hero ? hero.name : heroId} 的${worn.type}「${worn.name}」(耐久 ${worn.dur}/${worn.fullDur}${worn.dur >= equipmentMinDurability(settings, heroId, worn) ? '，不符合換裝條件' : ''})`;
+    // 清單可能是舊的（人剛在遊戲裡換過）：要換的那件已經不在身上就不用換了，不然會多穿一件
+    await refreshEquipments().catch(() => {});
+    if (cancelled()) return;
+    if (!state.equipments.some((equipment) => equipment.id === worn.id && equipment.equipped === heroId)) {
+      setStatus(`${who}：已經不在身上，不用換`);
+      finish();
+      return;
+    }
     let replacement = findReplacementEquipment(settings, worn);
     if (!replacement) {
       await refreshEquipments().catch(() => {});
@@ -7563,6 +7582,17 @@
     }
     await wait(randomGap(6000, 12000));
     if (cancelled()) return;
+    const held = await singleGripHeldWeapon(settings, heroId, worn.type);
+    if (cancelled()) return;
+    if (held) {
+      emptiedEquipSlots.delete(worn.id);
+      saveEmptiedSlots();
+      const message = `${who} → 已脫下；手上已經有「${held.name}」，單持不再穿第二把`;
+      setStatus(message);
+      logItemUse(message);
+      finish();
+      return;
+    }
     const problem = await putOnEquipmentByApi(heroId, replacement);
     if (cancelled()) return;
     if (problem) {
@@ -7613,8 +7643,16 @@
         return true;
       }
       setStatus(`${who}脫下了還沒穿回去，先穿上「${replacement.name}」再打`);
-      putOnEquipmentByApi(slot.heroId, replacement).then((problem) => {
+      (async () => {
+        if (await singleGripHeldWeapon(settings, slot.heroId, slot.type)) return null;
+        return runId === state.runId ? putOnEquipmentByApi(slot.heroId, replacement) : null;
+      })().then((problem) => {
         if (runId !== state.runId) return;
+        // 手上其實已經有一把：下一步看到件數夠了就會清掉這筆
+        if (problem === null) {
+          continueAfterItem(settings);
+          return;
+        }
         if (problem) {
           logItemUse(`[換裝] ${who}脫下了沒穿回去，補穿失敗：${problem}`);
           // 驗證完會自己接著跑，到時再補穿
@@ -7672,6 +7710,14 @@
     await requestGameApi(HEROES_API).catch(() => {});
     await wait(randomGap(4000, 8000));
     if (cancelled()) return;
+    const held = part.id === 'weapon' ? await singleGripHeldWeapon(settings, heroId, replacement.type) : null;
+    if (cancelled()) return;
+    if (held) {
+      state.equipApiSkipped.delete(fillKey(heroId, part));
+      setStatus(`${who}：手上已經有「${held.name}」，不用補`);
+      finish();
+      return;
+    }
     const weaponsBefore = state.equipments.filter((equipment) => equipment.equipped === heroId && EQUIP_PARTS[0].types.includes(equipment.type));
     const problem = await putOnEquipmentByApi(heroId, replacement);
     if (!problem && part.id !== 'weapon') {
@@ -15770,6 +15816,8 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
       const growthHeroId = growthTracker.heroIdFromUrl(url);
       const isHeroList = HERO_LIST_PATTERN.test(url);
       const isEquipmentList = !growthOnly && EQUIPMENT_LIST_PATTERN.test(url);
+      // 人在遊戲畫面自己穿脫：不更新清單的話，換裝會以為還穿著舊的
+      const isManualWear = !growthOnly && !fromScript && EQUIPMENT_WEAR_PATTERN.test(url);
       const isForgeData = FORGE_START_PATTERN.test(url) || FORGE_COMPLETE_PATTERN.test(url) || ITEM_LIST_PATTERN.test(url);
       const itemUseMatch = !growthOnly && url.match(ITEM_USE_PATTERN);
       const isScratchCard = !growthOnly && SCRATCH_CARD_PATTERN.test(url);
@@ -15791,7 +15839,7 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
       const manualMiningMatch = !growthOnly && !fromScript && method === 'POST' ? url.match(MINING_ACTION_PATTERN) : null;
       const needsResponse = growthOnly
         ? isHunt || growthHeroId || isHeroList || isForgeData || isPlace
-        : apiRecorder.recording || apiRecorder.heroCapture || isHunt || growthHeroId || isHeroList || isEquipmentList || isForgeData || itemUseMatch || isPlace || isMoney || isCardMarket || manualMiningMatch || isScratchCard || marketGoodsMatch || reportDetailMatch || ownTradesMatch || isSaleAction || cardBuyMatch || isZoneUsers || userDetailMatch || TEAMMATE_RESPONSE_PATTERN.test(url);
+        : apiRecorder.recording || apiRecorder.heroCapture || isHunt || growthHeroId || isHeroList || isEquipmentList || isManualWear || isForgeData || itemUseMatch || isPlace || isMoney || isCardMarket || manualMiningMatch || isScratchCard || marketGoodsMatch || reportDetailMatch || ownTradesMatch || isSaleAction || cardBuyMatch || isZoneUsers || userDetailMatch || TEAMMATE_RESPONSE_PATTERN.test(url);
       if (!growthOnly && method === 'GET' && HUNT_EVENTS_PATTERN.test(url)) {
         return originalFetch.apply(this, args).then((response) => {
           tapHuntEvents(response);
@@ -15925,6 +15973,13 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
               if (data && data.items) rememberItemNames(Array.isArray(data.items) ? data : data.items);
               const body = parseJsonText(requestBody) || {};
               recordConsumption(itemName(itemUseMatch[1]), Number(body.quantity) || 1);
+            }
+            if (response.ok && isManualWear) {
+              const data = parseJsonText(responseText);
+              if (data && Array.isArray(data.equipments)) {
+                state.equipments = data.equipments;
+                state.equipmentsAt = Date.now();
+              } else state.equipmentsAt = 0;
             }
             if (response.ok && isEquipmentList) {
               try {
