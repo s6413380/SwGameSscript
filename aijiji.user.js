@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         愛吉吉
 // @namespace    local.auto-clicker
-// @version      6.99
+// @version      7.00
 // @description  原地狩獵，可輔助移動到目標關卡（含子區域與地形切換）；可鍛造；體力與血條低時輔助用道具補給；統計戰鬥傷害、治療、控制、擊殺
 // @match        https://myteam.swordgale.online/*
 // @grant        none
@@ -21494,9 +21494,11 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     const weights = nameWeightsFor(settings, config.type, purpose);
     const score = (entry) => (weights ? weights.pairs.reduce((sum, [stat, share]) => sum + share * entry.w[NAME_STAT_INDEX[stat]], 0) : entry.w.reduce((sum, value) => sum + value, 0) / entry.w.length);
     const keys = nameTestSortKeys(config);
+    const sumStats = nameTestSumStats(config);
     return results.names
-      .map((entry) => ({ ...entry, usage: nameUsageClass(entry.w, config.type), score: score(entry), six: entry.w.reduce((sum, value) => sum + value, 0) / entry.w.length }))
+      .map((entry) => ({ ...entry, sum: sumStats.reduce((sum, key) => sum + NAME_TEST_SORTS[key][1](entry), 0), usage: nameUsageClass(entry.w, config.type), score: score(entry), six: entry.w.reduce((sum, value) => sum + value, 0) / entry.w.length }))
       .sort((first, second) => {
+        if (sumStats.length) return second.sum - first.sum || second.six - first.six;
         for (const key of keys) {
           const difference = NAME_TEST_SORTS[key][1](second) - NAME_TEST_SORTS[key][1](first);
           if (difference) return difference;
@@ -21505,7 +21507,8 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
       });
   }
 
-  // 自己點的排序（先點的優先），都是大的排前面（重量 % 越高越輕）；沒點就用「用途 → 分數」
+  // 有勾屬性（攻防智幸重耐）就把勾的 % 加總，高的排前面（重量 % 越高越輕）；
+  // 沒勾屬性才照六圍、分數、用途（先點的優先），都沒點就用「用途 → 分數」
   const NAME_TEST_SORTS = {
     atk: ['攻', (entry) => entry.w[0]],
     def: ['防', (entry) => entry.w[1]],
@@ -21524,25 +21527,33 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     return keys.length ? keys : NAME_TEST_DEFAULT_SORT;
   }
 
+  function nameTestSumStats(config) {
+    return (config.sortKeys || []).filter((key) => NAME_WEIGHT_FIELDS.includes(key));
+  }
+
   function toggleNameTestSort(key) {
     const config = loadNameTest();
     if (!(key in NAME_TEST_SORTS) && key !== 'reset') return;
     const keys = (config.sortKeys || []).filter((existing) => existing in NAME_TEST_SORTS);
-    config.sortKeys = key === 'reset' ? [] : keys.includes(key) ? keys.filter((existing) => existing !== key) : [...keys, key];
+    // 屬性是加總、六圍分數用途是比先後，混在一起看不出怎麼排：點其中一種就拿掉另一種
+    const isStat = NAME_WEIGHT_FIELDS.includes(key);
+    const sameKind = keys.filter((existing) => NAME_WEIGHT_FIELDS.includes(existing) === isStat);
+    config.sortKeys = key === 'reset' ? [] : keys.includes(key) ? keys.filter((existing) => existing !== key) : [...sameKind, key];
     saveNameTest(config);
     renderNameTest();
   }
 
   function nameTestSortHtml(config) {
-    const chosen = (config.sortKeys || []).filter((key) => key in NAME_TEST_SORTS);
+    const sumStats = nameTestSumStats(config);
+    const chosen = sumStats.length ? sumStats : (config.sortKeys || []).filter((key) => key in NAME_TEST_SORTS);
     const chips = Object.entries(NAME_TEST_SORTS)
       .map(([key, [label]]) => {
         const order = chosen.indexOf(key);
         const picked = order >= 0;
-        return `<button data-action="name-test-sort" data-key="${key}" title="${picked ? '再點一下拿掉' : '加進排序（越先點越優先）'}" style="flex:none;padding:0 7px;border-radius:10px;${picked ? 'background:#fde047;color:#1c1917;font-weight:bold' : ''}">${picked ? `${order + 1}. ` : ''}${label}</button>`;
+        return `<button data-action="name-test-sort" data-key="${key}" title="${picked ? '再點一下拿掉' : NAME_WEIGHT_FIELDS.includes(key) ? '勾起來加總' : '加進排序（越先點越優先）'}" style="flex:none;padding:0 7px;border-radius:10px;${picked ? 'background:#fde047;color:#1c1917;font-weight:bold' : ''}">${picked ? (sumStats.length ? '✓ ' : `${order + 1}. `) : ''}${label}</button>`;
       })
       .join('');
-    const current = nameTestSortKeys(config).map((key) => NAME_TEST_SORTS[key][0]).join(' → ');
+    const current = sumStats.length ? `${sumStats.map((key) => NAME_TEST_SORTS[key][0]).join('＋')} 加總高的在上面` : nameTestSortKeys(config).map((key) => NAME_TEST_SORTS[key][0]).join(' → ');
     return `<div class="row" style="flex-wrap:wrap;gap:3px">排序${chips}${chosen.length ? '<button data-action="name-test-sort" data-key="reset" style="flex:none;padding:0 7px">重設</button>' : ''}</div>
       <div class="hint">目前：${escapeHtml(current)}${chosen.length ? '' : '（預設）'}；每天輔助測名套用的「第一名」也照這個排序</div>`;
   }
@@ -21637,11 +21648,13 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     }
     const percent = (value) => `${Math.round(value * 1000) / 10}`;
     const rows = rankTestedNames(shown, settings, results);
-    box.innerHTML = `<table class="combat"><tr><th>名稱</th><th>用途</th><th>件</th><th>攻</th><th>防</th><th>智</th><th>幸</th><th>重</th><th>耐</th><th>六圍</th><th title="${escapeHtml(weights ? weights.label : '六圍平均')}">分數</th><th></th></tr>${rows
+    const sumStats = nameTestSumStats(shown);
+    const sumLabel = sumStats.map((key) => NAME_TEST_SORTS[key][0]).join('＋');
+    box.innerHTML = `<table class="combat"><tr><th>名稱</th><th>用途</th><th>件</th><th>攻</th><th>防</th><th>智</th><th>幸</th><th>重</th><th>耐</th><th>六圍</th><th title="${escapeHtml(weights ? weights.label : '六圍平均')}">分數</th>${sumStats.length ? `<th title="${sumLabel} 的 % 加起來">加總</th>` : ''}<th></th></tr>${rows
       .map(
         (entry, index) => `<tr style="${index === 0 ? 'background:#16261c' : ''}"><td style="white-space:normal">${index === 0 ? '👑 ' : ''}${escapeHtml(entry.name)}${entry.sheetW ? ` <span style="color:#93c5fd" title="測名表上的六圍平均">📋表 ${percent(entry.sheetW.reduce((sum, value) => sum + value, 0) / entry.sheetW.length)}</span>` : ''}</td>
           <td style="white-space:nowrap;color:${entry.usage.rank >= 700 ? '#fbbf24' : entry.usage.rank ? '#86efac' : '#78716c'}">${escapeHtml(entry.usage.label || '—')}</td><td>${entry.n}</td>
-          ${entry.w.map((value) => `<td>${percent(value)}</td>`).join('')}<td>${percent(entry.six)}</td><td><b>${percent(entry.score)}</b></td>
+          ${entry.w.map((value) => `<td>${percent(value)}</td>`).join('')}<td>${percent(entry.six)}</td><td><b>${percent(entry.score)}</b></td>${sumStats.length ? `<td style="color:#fde047"><b>${percent(entry.sum)}</b></td>` : ''}
           <td><button data-action="name-test-use" data-name="${escapeHtml(entry.name)}" title="把${escapeHtml(config.type)}的鍛造名稱換成這個">用</button></td></tr>`
       )
       .join('')}</table>
