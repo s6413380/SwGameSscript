@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         愛吉吉
 // @namespace    local.auto-clicker
-// @version      6.93
+// @version      6.94
 // @description  原地狩獵，可輔助移動到目標關卡（含子區域與地形切換）；可鍛造；體力與血條低時輔助用道具補給；統計戰鬥傷害、治療、控制、擊殺
 // @match        https://myteam.swordgale.online/*
 // @grant        none
@@ -1735,8 +1735,8 @@
       <div class="row">每勾一個間隔 ${numberInput('qualityPickMinMilliseconds', 'min="0"')} ～ ${numberInput('qualityPickMaxMilliseconds', 'min="0"')} 毫秒</div>
       <div class="row"><button data-action="quality-pick">開始</button><button data-action="quality-pick-stop">停止</button></div>
       <div class="hint">只處理畫面上這一頁；已經是目標狀態的不會再點</div>
-      <div class="row"><button data-action="pick-sell-marked" style="font-weight:bold">勾選 💰 要賣的</button><span data-role="sell-marked-count" class="hint" style="flex:1"></span></div>
-      <div class="hint">輔助鍛造用途選「賣」的角色做出來的裝備會輔助標 💰（背包表格名稱前也看得到）；在裝備詳細資料也能手動按「💰 標記要賣」。勾好再用遊戲的鍊金或販賣，鎖定的不會勾</div>
+      <div class="row"><button data-action="pick-sell-marked" style="font-weight:bold">勾選 💰 要賣的＋🧪 測名</button><span data-role="sell-marked-count" class="hint" style="flex:1"></span></div>
+      <div class="hint">輔助鍛造用途選「賣」的角色做出來的裝備會輔助標 💰（背包表格名稱前也看得到）；在裝備詳細資料也能手動按「💰 標記要賣」。測名做出來的（🧪）也一起勾，想留的先按 🔒。勾好再用遊戲的鍊金或販賣，鎖定、穿在身上的不會勾</div>
       <div class="row"><button data-action="pick-low-dur" style="font-weight:bold">勾選耐久低於</button>${numberInput('pickLowDurMax', 'min="1" style="flex:none;width:70px"')}<span class="hint" style="flex:1">的裝備（沒鎖定、沒穿在身上）</span></div>
       <div class="row"><button data-action="pick-stat" style="font-weight:bold">勾選屬性符合</button><input data-field="pickStatRule" placeholder="例：攻<300 幸≤10" style="flex:1;min-width:0"></div>
       <label class="row"><input data-field="pickStatBase" type="checkbox" style="flex:none;width:auto"> 換算成普通品質再比（不同品質一起比）</label>
@@ -17148,8 +17148,7 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
   }
 
   // 列上讀不到裝備 id 時退一步：名稱、品質、類型都一樣的裝備全部都標了要賣，才算這列
-  function sellMarkedRowMatcher(rows) {
-    const forSale = sellMarkedIds();
+  function sellMarkedRowMatcher(rows, forSale) {
     const key = (name, quality, type) => `${name}|${quality}|${type}`;
     const totals = new Map();
     const marked = new Map();
@@ -17172,21 +17171,28 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     qualityPick.running = true;
     try {
       const rows = await scanItemRows();
+      const owned = new Map(rows.equipments.map((equipment) => [Number(equipment.id), equipment]));
+      const marked = sellMarkedIds();
+      const tested = [...nameTestItemIds()].filter((id) => owned.has(id) && !marked.has(id));
+      const forSale = new Set([...marked, ...tested]);
       const countBox = panel.querySelector('[data-role="sell-marked-count"]');
-      if (countBox) countBox.textContent = `共標記 ${sellMarkedIds().size} 件`;
+      if (countBox) countBox.textContent = `💰 ${marked.size} 件、🧪 ${tested.length} 件`;
       if (!rows.length) {
         setStatus(`畫面上找不到物品，請先切到遊戲「物品」頁（${rows.diagnosis}）`);
         return;
       }
-      const locked = lockedEquipmentIds();
-      const isMarked = sellMarkedRowMatcher(rows);
-      const targets = rows.filter((row) => !isBoxChecked(row.checkbox) && isMarked(row) && !locked.has(rowEquipmentId(row.element)));
+      const locked = new Set([...lockedEquipmentIds(), ...readJsonStorage(EQUIP_LOCK_SCRIPT_KEY, []).map(Number)]);
+      const isMarked = sellMarkedRowMatcher(rows, forSale);
+      const targets = rows.filter((row) => {
+        const id = rowEquipmentId(row.element);
+        return !isBoxChecked(row.checkbox) && isMarked(row) && !locked.has(id) && !(owned.get(id) || {}).equipped;
+      });
       if (!targets.length) {
-        setStatus(sellMarkedIds().size ? '這一頁沒有還沒勾的 💰 要賣裝備（換頁再按一次）' : '還沒有標記 💰 要賣的裝備');
+        setStatus(forSale.size ? '這一頁沒有還沒勾的 💰 要賣、🧪 測名裝備（換頁再按一次）' : '沒有 💰 要賣或 🧪 測名的裝備');
         return;
       }
-      const done = await clickPickTargets(settings, runId, targets, '💰 要賣的');
-      if (done !== null) setStatus(`已勾選 ${done} 件 💰 要賣的，用遊戲的鍊金或販賣就好`);
+      const done = await clickPickTargets(settings, runId, targets, '💰 要賣、🧪 測名的');
+      if (done !== null) setStatus(`已勾選 ${done} 件 💰 要賣、🧪 測名的，用遊戲的鍊金或販賣就好`);
     } catch (error) {
       setStatus(`勾選失敗（${error.message}）`);
     } finally {
@@ -21047,7 +21053,9 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     return `${day}|${Number(heroId)}|${type}|${recipeKey}|${name}`;
   }
 
-  // 測名做出來的裝備：那天、那個角色、那種裝備、那個配方、測過的名稱。同一天同角色用同配方正式做同名的也會被標到
+  // 測名做出來的裝備：那天、那個角色、那種裝備、那個配方、測過的名稱。
+  // 測完常常同一天就用第一名正式做，條件完全一樣，
+  // 所以照每爐測名的開工時間各對一件，其他的是正式品
   function nameTestItemIds() {
     const config = loadNameTest();
     // 5.25 以前開的爐沒有 testLog，用 started 和現在的設定補
@@ -21061,13 +21069,27 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     const log = [...new Set([...(config.testLog || []), ...(config.heroId && recipeKey ? backfill : [])])];
     if (!log.length) return nameTestItemsCache.ids.size ? (nameTestItemsCache.ids = new Set()) : nameTestItemsCache.ids;
     const records = forgedRecords();
-    const key = `${forgedRecordsCache.generation}|${log.length}|${log[log.length - 1]}`;
+    const times = config.testTimes || {};
+    const repeat = nameTestRepeat(config);
+    const key = `${forgedRecordsCache.generation}|${log.length}|${log[log.length - 1]}|${repeat}|${Object.values(times).flat().length}`;
     if (key === nameTestItemsCache.key) return nameTestItemsCache.ids;
     const tested = new Set(log);
-    const ids = new Set();
+    const made = new Map();
     records.forEach((item, id) => {
       if (!item.heroId || !Array.isArray(item.materials)) return;
-      if (tested.has(nameTestLogKey(localDayKey(item.craftedTime), item.heroId, item.type, recipeKeyOf(item.materials), String(item.name || '').trim()))) ids.add(Number(id));
+      const entry = nameTestLogKey(localDayKey(item.craftedTime), item.heroId, item.type, recipeKeyOf(item.materials), String(item.name || '').trim());
+      if (tested.has(entry)) made.set(entry, [...(made.get(entry) || []), { id: Number(id), at: Date.parse(item.craftedTime) }]);
+    });
+    const ids = new Set();
+    made.forEach((items, entry) => {
+      items.sort((first, second) => first.id - second.id);
+      // 6.94 以前沒記開工時間，取最早做的幾件（照現在的「每個名稱做幾件」）
+      if (!times[entry]) items.slice(0, repeat).forEach((item) => ids.add(item.id));
+      else
+        times[entry].forEach((startedAt) => {
+          const item = items.find((candidate) => !ids.has(candidate.id) && candidate.at >= startedAt - 60000);
+          if (item) ids.add(item.id);
+        });
     });
     Object.assign(nameTestItemsCache, { key, ids });
     return ids;
@@ -21583,6 +21605,8 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
       const entry = nameTestLogKey(localDayKey(Date.now()), hero.id, target.type, recipeKeyOf(parseRecipeLoosely(target.recipe)), name);
       const cutoff = localDayKey(Date.now() - NAME_TEST_LOG_DAYS * 86400000);
       fresh.testLog = [...new Set([...(fresh.testLog || []).filter((key) => key.slice(0, 10) >= cutoff), entry])];
+      const testTimes = Object.fromEntries(Object.entries(fresh.testTimes || {}).filter(([key]) => key.slice(0, 10) >= cutoff));
+      fresh.testTimes = { ...testTimes, [entry]: [...(testTimes[entry] || []), Date.now()] };
       saveNameTest(fresh);
       nameTestRunner.failures = 0;
       nameTestLog(`${hero.name} 在鍛造坊 ${freeShop} 開始做${nameTestTargets(config).length > 1 ? target.type : ''}「${name}」${summary}`);
