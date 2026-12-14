@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         愛吉吉
 // @namespace    local.auto-clicker
-// @version      6.95
+// @version      6.96
 // @description  原地狩獵，可輔助移動到目標關卡（含子區域與地形切換）；可鍛造；體力與血條低時輔助用道具補給；統計戰鬥傷害、治療、控制、擊殺
 // @match        https://myteam.swordgale.online/*
 // @grant        none
@@ -19039,7 +19039,30 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     }
   }
 
+  // 別的分頁剛存、這個分頁還沒讀到的鍛造紀錄要留著（背景分頁記憶體裡常是舊的），不能整份蓋掉
+  function putMergedBigStorage(store, key, raw, previous) {
+    const get = store.get(key);
+    get.onsuccess = () => {
+      let value = raw;
+      if (typeof get.result === 'string' && get.result !== previous) {
+        try {
+          const merged = { ...JSON.parse(get.result), ...JSON.parse(raw) };
+          if (key === FORGED_EQUIPMENTS_KEY) {
+            const ids = Object.keys(merged);
+            ids.slice(0, Math.max(0, ids.length - FORGED_EQUIPMENTS_LIMIT)).forEach((id) => delete merged[id]);
+          }
+          value = JSON.stringify(merged);
+        } catch {
+          // 資料庫裡的壞了就用這個分頁的
+        }
+      }
+      store.put(value, key);
+      if (bigStorage.values.get(key) === raw) bigStorage.values.set(key, value);
+    };
+  }
+
   function writeBigStorage(key, raw) {
+    const previous = bigStorage.values.get(key);
     bigStorage.values.set(key, raw);
     if (bigStorage.failed) {
       try {
@@ -19053,7 +19076,9 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     if (!bigStorage.db) return;
     try {
       const transaction = bigStorage.db.transaction('kv', 'readwrite');
-      transaction.objectStore('kv').put(raw, key);
+      const store = transaction.objectStore('kv');
+      if (MERGED_BIG_STORAGE_KEYS.has(key)) putMergedBigStorage(store, key, raw, previous);
+      else store.put(raw, key);
       // 其他分頁記憶體裡是舊的，通知它們重讀
       transaction.oncomplete = () => bigStorage.channel && bigStorage.channel.postMessage({ key });
     } catch {
