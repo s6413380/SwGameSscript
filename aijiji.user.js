@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         愛吉吉
 // @namespace    local.auto-clicker
-// @version      7.01
+// @version      7.02
 // @description  原地狩獵，可輔助移動到目標關卡（含子區域與地形切換）；可鍛造；體力與血條低時輔助用道具補給；統計戰鬥傷害、治療、控制、擊殺
 // @match        https://myteam.swordgale.online/*
 // @grant        none
@@ -1570,13 +1570,13 @@
       <div class="row">到頂層後再原地狩獵 ${numberInput('bossLoopTopHunts', 'min="0"')} 場才往回（0＝走到就回）</div>
       <div class="row">回起點層 <select data-field="bossLoopReturn" style="width:150px;flex:none;padding:2px;color:#fff;background:#2a2a30;border:1px solid #44444c;border-radius:5px"><option value="walk">一層層後退（沿路也打）</option><option value="jump">直接移動回第 1 層再走上來</option></select></div>
       <div class="hint">分支地圖（例如冰原雪域）退不回母地圖，回起點一律直接移動回最上層大區（例如黑暗山洞）的起點層，再一路走回分支；起點層、頂層都照遊戲顯示的層數填（分支接著母地圖算）</div>
-      <div class="row">刷 ${numberInput('bossLoopRounds', 'min="1"')} 圈後去 ${escapeTargetHtml('bossLoopDone')}</div>
-      <div class="hint">刷完要去的地方不設定＝留在頂層原地狩獵</div>
+      <div class="row">刷 ${numberInput('bossLoopRounds', 'min="0"')} 圈後去 ${escapeTargetHtml('bossLoopDone')}</div>
+      <div class="hint">圈數填 0＝一直刷，不會自己停，要停就取消勾選來回刷王。刷完要去的地方不設定＝留在頂層原地狩獵</div>
       <label class="row"><input data-field="bossLoopParty" type="checkbox" style="flex:none;width:auto"> <b>兩人一起刷</b>（兩邊都要裝插件、填一樣的設定）</label>
       <div class="row">隊友暱稱<input data-field="bossLoopMate" placeholder="對方的暱稱" style="flex:1;min-width:0"></div>
       <div class="row">誰帶隊 <select data-field="bossLoopRole" style="width:150px;flex:none;padding:2px;color:#fff;background:#2a2a30;border:1px solid #44444c;border-radius:5px"><option value="auto">輔助決定</option><option value="lead">我帶隊</option><option value="follow">對方帶隊</option></select></div>
       <div class="row">王在第 ${numberInput('bossLoopBossStage', 'min="0"')} 層，打王前多等 ${numberInput('bossLoopBossWaitSeconds', 'min="0"')} 秒</div>
-      <div class="hint">帶隊的那邊在王的前一層、王那層，冷卻結束後再多等這幾秒才按，讓對方換好武器、補好血（認真模式也會等；0＝不等）。兩人一起刷時換裝的動作也會加快</div>
+      <div class="hint">填「站在哪一層按前行會打到王」：王在 65 層、打贏到 66 層，這裡填 65、上面的頂層填 66。帶隊的那邊到了王那層，冷卻結束後再多等這幾秒才打，讓對方換好武器、補好血（認真模式也會等；0＝不等）。兩人一起刷時換裝的動作也會加快</div>
       <div class="row">在第 ${numberInput('bossLoopCheckStage', 'min="0"')} 層檢查負面狀態（0＝不檢查）</div>
       <div class="row">檢查角色<input data-field="bossLoopCheckHeroes" placeholder="角色名稱，用、分開（自己或隊友的都可以）" style="flex:1;min-width:0"></div>
       <div class="row">不能有<input data-field="bossLoopCheckStatuses" placeholder="失明" style="flex:1;min-width:0"></div>
@@ -14150,7 +14150,7 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     const away = run.away && run.target
       ? `（目標被改走，暫停中；改回 ${run.target.area} ${run.target.stage} 層或 ${BOSS_LOOP_RECLAIM_MINUTES} 分鐘後沒人帶回去就繼續）`
       : '';
-    element.textContent = `刷王：第 ${run.laps + 1}/${settings.bossLoopRounds} 圈，${way}${topHunts}${away}`;
+    element.textContent = `刷王：第 ${run.laps + 1}${settings.bossLoopRounds > 0 ? `/${settings.bossLoopRounds}` : ''} 圈${settings.bossLoopRounds > 0 ? '' : '（一直刷）'}，${way}${topHunts}${away}`;
   }
 
   // 回傳 true＝改了目標，已排好下一次 tick（這一輪讀到的 settings 是改之前的）
@@ -14181,7 +14181,7 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
       return false;
     }
     if (!run) {
-      bossLoopLog(`開始：${back.area} ${back.stage} 層走到 ${area.name} ${top} 層來回，共 ${settings.bossLoopRounds} 圈`);
+      bossLoopLog(`開始：${back.area} ${back.stage} 層走到 ${area.name} ${top} 層來回，${settings.bossLoopRounds > 0 ? `共 ${settings.bossLoopRounds} 圈` : '一直刷'}`);
       // 已經站在頂層就直接算一圈的話，第 1 圈根本沒走上去打到王
       if (bossLoopHere(area.name) === top) {
         bossLoopLog(`已經在頂層，先回 ${back.area} ${back.stage} 層再走第 1 圈`);
@@ -14212,7 +14212,7 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
       if (run.topDone < bossLoopTopHunts(settings)) return false;
       run.laps++;
       run.topDone = 0;
-      if (run.laps >= settings.bossLoopRounds) {
+      if (settings.bossLoopRounds > 0 && run.laps >= settings.bossLoopRounds) {
         writeBossLoopState(null);
         setPanelField('bossLoopEnabled', false);
         if (!settings.bossLoopDoneArea) {
@@ -14636,7 +14636,7 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     return true;
   }
 
-  // 王的前一層按前行就會進王那層，兩層都算
+  // 快到王了，對方要更快發現該換裝：前一層就開始看得勤一點
   function nearBossStage(settings, stage) {
     const boss = Number(settings.bossLoopBossStage) || 0;
     return boss > 0 && (stage === boss || stage === boss - 1);
@@ -14652,7 +14652,7 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
 
   // 看不到對方換好武器了沒，只能從冷卻結束起多等幾秒。回傳 true＝已排好下一步
   function waitBeforeBoss(settings, stage, who) {
-    if (!nearBossStage(settings, stage)) return false;
+    if (stage !== Number(settings.bossLoopBossStage)) return false;
     const seconds = Math.max(0, Number(settings.bossLoopBossWaitSeconds) || 0);
     const left = (serverTimeToLocal(state.huntInfo.huntAvailableAt) || 0) + seconds * 1000 - Date.now();
     if (!seconds || left <= 0) return false;
@@ -14764,9 +14764,7 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
       bossParty.holding = hold;
       bossLoopLog(hold ? `第 ${stage} 層原地狩獵：${hold}` : `第 ${stage} 層檢查過了，繼續往上`);
     }
-    if (!hold || stage === Number(settings.bossLoopBossStage)) {
-      if (waitBeforeBoss(settings, stage, who)) return true;
-    }
+    if (waitBeforeBoss(settings, stage, who)) return true;
     if (!hold) return false;
     if (waitForBusyHuntTeam(settings) || waitForTeammateReady(settings) || waitForHuntCooldown(settings, null)) return true;
     huntByApi(settings, '');
@@ -30520,6 +30518,7 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
       if (!event.target.checked) writeJsonStorage(BOSS_LOOP_STATE_KEY, null);
       renderBossLoopStatus();
     }
+    if (/^bossLoop(?!Enabled)/.test(event.target.dataset.field || '')) renderBossLoopStatus();
     if (event.target.dataset.field === 'exploreEnabled') {
       if (!event.target.checked) writeJsonStorage(EXPLORE_STATE_KEY, null);
       renderExploreStatus();
