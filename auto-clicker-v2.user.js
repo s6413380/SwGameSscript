@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         愛吉吉
 // @namespace    local.auto-clicker
-// @version      6.97
+// @version      6.98
 // @description  原地狩獵，可輔助移動到目標關卡（含子區域與地形切換）；可鍛造；體力與血條低時輔助用道具補給；統計戰鬥傷害、治療、控制、擊殺
 // @match        https://myteam.swordgale.online/*
 // @grant        none
@@ -1790,9 +1790,9 @@
       <div class="hint">標準名先測；做出來跟表上的 % 對照，把其他名稱換算成測名表的尺度，就能直接跟表上的名稱和門檻比</div>
       <label class="row"><input data-name-test="useForAuto" type="checkbox" style="flex:none;width:auto"> 輔助換名稱：測名表今天這種裝備沒有到門檻的名稱時，改用自測結果（每種裝備分開，名稱效果每種不一樣）</label>
       <label class="row"><input data-name-test="autoDaily" type="checkbox" style="flex:none;width:auto"> 每天 00:00 後輔助測名：佇列裡每種裝備各測一輪（測名表已經有到門檻名稱的種類跳過），測完每種各套用自己的第一名（要開輔助鍛造的「每天輔助換名稱」）</label>
-      <div class="row">亂取系列<select data-name-test="randomStyle" style="flex:none;padding:3px;color:#fff;background:#2a2a30;border:1px solid #44444c;border-radius:5px"><option value="common">常用字</option><option value="xianxia">仙俠</option><option value="star">星辰</option><option value="myth">神話</option><option value="beast">猛獸</option><option value="mixed">多元素混搭</option><option value="custom">自己填字詞</option></select>
+      <div class="row">亂取系列<select data-name-test="randomStyle" style="flex:none;padding:3px;color:#fff;background:#2a2a30;border:1px solid #44444c;border-radius:5px"><option value="common">常用字</option><option value="xianxia">仙俠</option><option value="star">星辰</option><option value="myth">神話</option><option value="beast">猛獸</option><option value="space">太空</option><option value="ocean">海洋</option><option value="weather">天氣</option><option value="plant">花草</option><option value="food">美食</option><option value="gem">寶石</option><option value="tech">科技</option><option value="history">三國</option><option value="random">隨機主題（每個名稱抽一種）</option><option value="mixed">多元素混搭</option><option value="custom">自己填字詞</option></select>
         字數<input data-name-test="randomMinLength" type="number" min="1" max="12" style="flex:none;width:40px">～<input data-name-test="randomMaxLength" type="number" min="1" max="12" style="flex:none;width:40px"></div>
-      <input data-name-test="randomTemplate" placeholder="模板，例：{字}之刃、鐵壁{數}（空白＝整個亂取）" title="{字}＝照系列亂取一段，{數}＝流水號；整個名稱不超過上面的字數（最多 12 字）" style="width:100%;box-sizing:border-box">
+      <input data-name-test="randomTemplate" placeholder="固定字，例：吉吉、{字}之刃、鐵壁{數}（空白＝整個亂取）" title="只填固定字＝放最前面、後面亂取；要放別的位置就寫 {字}。{字}＝照系列亂取一段，{數}＝流水號；整個名稱不超過上面的字數（最多 12 字）" style="width:100%;box-sizing:border-box">
       <input data-name-test="randomKeywords" placeholder="關鍵字（選填）：每個名稱至少含一個，其他字照上面的系列補，例：鐵壁、守護" title="空白或、隔開；有時兩個關鍵字一起用，前後隨機加 0～2 段系列字詞" style="width:100%;box-sizing:border-box">
       <input data-name-test="randomPool" placeholder="自己填字詞（選「自己填字詞」才用）：用空白或、隔開，例：鋼、鐵壁、守護、堅" style="width:100%;box-sizing:border-box">
       <div class="row">每天亂取<input data-name-test="dailyRandom" type="number" min="0" max="50" style="flex:none;width:48px">個新名稱來測（0＝用下面的清單）</div>
@@ -21039,6 +21039,14 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     star: ['星辰', ['星辰', '北斗', '紫微', '太白', '天狼', '熒惑', '銀河', '流星', '彗星', '晨曦', '璇璣', '天樞', '天璇', '搖光', '辰', '曜', '曦', '月', '星', '光', '輝', '朔', '望', '極']],
     myth: ['神話', ['青龍', '白虎', '朱雀', '玄武', '麒麟', '鳳凰', '鯤鵬', '九尾', '饕餮', '窮奇', '混沌', '盤古', '女媧', '伏羲', '后羿', '刑天', '夸父', '應龍', '燭龍', '神', '聖', '靈', '帝', '尊']],
     beast: ['猛獸', ['雄獅', '猛虎', '黑豹', '蒼狼', '巨熊', '飛鷹', '仙鶴', '禿鷲', '毒蛇', '蠍', '巨鯨', '鯊', '狐', '獒', '戰馬', '犀', '牙', '爪', '鬃', '角', '鱗', '翼']],
+    space: ['太空', ['太空', '宇宙', '銀河', '星雲', '黑洞', '蟲洞', '火箭', '衛星', '軌道', '彗星', '隕石', '行星', '恆星', '超新星', '太陽', '月球', '火星', '木星', '土星', '金星', '水星', '天王星', '海王星', '冥王星', '星艦', '星際', '曲速', '重力', '光年', '量子', '引力', '日冕', '極光', '奇點', '脈衝', '登月', '探測', '航站']],
+    ocean: ['海洋', ['深海', '海洋', '珊瑚', '浪花', '潮汐', '漩渦', '海嘯', '巨浪', '暗流', '海溝', '珍珠', '貝殼', '海星', '鯨魚', '海豚', '鯊魚', '章魚', '水母', '海龜', '海馬', '船錨', '燈塔', '港灣', '航海', '島嶼', '礁石', '潮', '浪', '海', '波']],
+    weather: ['天氣', ['雷霆', '閃電', '暴風', '颶風', '龍捲', '暴雪', '冰雹', '細雨', '驟雨', '彩虹', '晨霧', '烈日', '寒流', '霜降', '微風', '烏雲', '晴空', '落雷', '初雪', '極光', '風', '雷', '雪', '霜', '霧', '晴']],
+    plant: ['花草', ['櫻花', '玫瑰', '牡丹', '荷花', '梅花', '蘭花', '菊花', '桂花', '茉莉', '百合', '薔薇', '紫藤', '楓葉', '銀杏', '青竹', '松柏', '蒲公英', '向日葵', '仙人掌', '四葉草', '花', '葉', '藤', '蕊']],
+    food: ['美食', ['珍珠', '奶茶', '滷肉', '牛排', '火鍋', '拉麵', '壽司', '披薩', '漢堡', '薯條', '雞排', '水餃', '小籠包', '鹹酥雞', '臭豆腐', '蛋餅', '飯糰', '烤肉', '咖哩', '布丁', '蛋糕', '鬆餅', '餅乾', '泡芙', '麻糬', '冰淇淋', '巧克力', '芒果', '草莓', '鳳梨']],
+    gem: ['寶石', ['鑽石', '紅寶石', '藍寶石', '綠寶石', '紫水晶', '琥珀', '翡翠', '瑪瑙', '珍珠', '黑曜石', '月光石', '碧璽', '黃玉', '石榴石', '孔雀石', '蛋白石', '水晶', '琉璃', '白玉', '玉', '晶', '璃', '璧']],
+    tech: ['科技', ['機甲', '雷射', '電漿', '量子', '奈米', '光速', '核心', '引擎', '電磁', '超頻', '晶片', '程式', '數據', '虛擬', '人工', '智慧', '合金', '反應爐', '離子', '光纖', '電路', '矩陣', '終端', '無人機', '機械', '電能', '磁軌']],
+    history: ['三國', ['關羽', '張飛', '趙雲', '馬超', '黃忠', '劉備', '曹操', '孫權', '諸葛', '周瑜', '呂布', '貂蟬', '司馬', '龐統', '典韋', '許褚', '夏侯', '張遼', '甘寧', '姜維', '赤兔', '青龍', '蛇矛', '方天', '赤壁', '官渡']],
   };
 
   // 混搭才用：遊戲也收英文、日文、數字，跟各系列的中文字詞交錯拼
@@ -21056,6 +21064,8 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
       if (tokens.length) return [tokens];
     }
     if (config.randomStyle === 'mixed') return [...Object.values(NAME_SERIES).map(([, tokens]) => tokens), ...NAME_EXTRA_ELEMENTS];
+    // 每個名稱呼叫一次：抽一種主題，整個名稱只用這個主題的字詞；常用字是單字庫，不算主題
+    if (config.randomStyle === 'random') return [NAME_SERIES[pickFrom(Object.keys(NAME_SERIES).filter((key) => key !== 'common'))][1]];
     return [(NAME_SERIES[config.randomStyle] || NAME_SERIES.common)[1]];
   }
 
@@ -21121,10 +21131,12 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
   // 填了關鍵字的話，{字}（或整個名稱）改成關鍵字加系列字詞的組合。
   // 模板的固定字和號碼也算字數，剩下的字數平分給每個 {字}
   function randomForgeNames(count, exclude, config = {}) {
-    const groups = nameSeriesGroups(config);
+    let groups = nameSeriesGroups(config);
     const keywords = nameKeywords(config);
     const { minLength, maxLength } = nameLengthRange(config);
-    const template = String(config.randomTemplate || '').trim();
+    const typedTemplate = String(config.randomTemplate || '').trim();
+    // 只填固定字沒寫 {字}、{數}：每個名稱會一模一樣，當成固定字開頭、後面亂取
+    const template = typedTemplate && !/\{[字數]\}/.test(typedTemplate) ? `${typedTemplate}{字}` : typedTemplate;
     const slots = (template.match(/\{字\}/g) || []).length;
     const fixedLength = template.replace(/\{字\}/g, '').replace(/\{數\}/g, '00').length;
     const slotMax = slots ? Math.max(1, Math.floor((maxLength - fixedLength) / slots)) : maxLength;
@@ -21141,6 +21153,7 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     }
     const names = [];
     for (let tries = 0; names.length < count && tries < count * 50; tries++) {
+      if (config.randomStyle === 'random') groups = nameSeriesGroups(config);
       const name = template
         ? template.replace(/\{字\}/g, randomPart).replace(/\{數\}/g, () => String(number + 1))
         : randomPart();
