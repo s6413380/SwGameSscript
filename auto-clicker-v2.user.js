@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         愛吉吉
 // @namespace    local.auto-clicker
-// @version      7.00
+// @version      7.01
 // @description  原地狩獵，可輔助移動到目標關卡（含子區域與地形切換）；可鍛造；體力與血條低時輔助用道具補給；統計戰鬥傷害、治療、控制、擊殺
 // @match        https://myteam.swordgale.online/*
 // @grant        none
@@ -546,6 +546,8 @@
     bossLoopParty: false,
     bossLoopMate: '',
     bossLoopRole: 'auto',
+    bossLoopBossStage: 65,
+    bossLoopBossWaitSeconds: 20,
     bossLoopCheckStage: 0,
     bossLoopCheckHeroes: '',
     bossLoopCheckStatuses: '失明',
@@ -1573,6 +1575,8 @@
       <label class="row"><input data-field="bossLoopParty" type="checkbox" style="flex:none;width:auto"> <b>兩人一起刷</b>（兩邊都要裝插件、填一樣的設定）</label>
       <div class="row">隊友暱稱<input data-field="bossLoopMate" placeholder="對方的暱稱" style="flex:1;min-width:0"></div>
       <div class="row">誰帶隊 <select data-field="bossLoopRole" style="width:150px;flex:none;padding:2px;color:#fff;background:#2a2a30;border:1px solid #44444c;border-radius:5px"><option value="auto">輔助決定</option><option value="lead">我帶隊</option><option value="follow">對方帶隊</option></select></div>
+      <div class="row">王在第 ${numberInput('bossLoopBossStage', 'min="0"')} 層，打王前多等 ${numberInput('bossLoopBossWaitSeconds', 'min="0"')} 秒</div>
+      <div class="hint">帶隊的那邊在王的前一層、王那層，冷卻結束後再多等這幾秒才按，讓對方換好武器、補好血（認真模式也會等；0＝不等）。兩人一起刷時換裝的動作也會加快</div>
       <div class="row">在第 ${numberInput('bossLoopCheckStage', 'min="0"')} 層檢查負面狀態（0＝不檢查）</div>
       <div class="row">檢查角色<input data-field="bossLoopCheckHeroes" placeholder="角色名稱，用、分開（自己或隊友的都可以）" style="flex:1;min-width:0"></div>
       <div class="row">不能有<input data-field="bossLoopCheckStatuses" placeholder="失明" style="flex:1;min-width:0"></div>
@@ -7089,6 +7093,7 @@
           if (detail && firstTimeReport(detail.report)) {
             applyEquipmentChanges(detail.equipmentChanges);
             if (state.equipments.length) state.equipmentsAt = Date.now();
+            wakeBossPartyFollower();
           }
           if (detail) {
             recordSkillDexFromEvent(detail.report);
@@ -7245,7 +7250,7 @@
     let problem = '';
     try {
       await requestGameApi(HEROES_API);
-      await wait(randomGap(2000, 4000));
+      await wait(equipStepGap(settings, 2000, 4000));
       if (cancelled()) return;
       const result = await requestGameApi(`${EQUIPMENTS_API}/${extra.id}/unequip`, { method: 'POST' });
       const after = equipmentInResult(result, extra.id);
@@ -7504,6 +7509,11 @@
     return state.equipments.find((equipment) => equipment.equipped === heroId && equipPartOf(equipment.type) === EQUIP_PARTS[0]) || null;
   }
 
+  // 兩人刷王時隊友不會等，換到一半就會空手進王那層
+  function equipStepGap(settings, minimum, maximum) {
+    return bossPartyOn(settings) ? randomGap(500, 1200) : randomGap(minimum, maximum);
+  }
+
   async function swapEquipmentByApi(settings, worn, { onDone = null, isCancelled = null, manual = false } = {}) {
     const runId = state.runId;
     const cancelled = isCancelled || (() => runId !== state.runId);
@@ -7558,7 +7568,7 @@
     try {
       // 照手動流程：按角色的「裝備」時遊戲會先讀 /api/heroes，接著才脫下、再穿上
       await requestGameApi(HEROES_API);
-      await wait(randomGap(2000, 4000));
+      await wait(equipStepGap(settings, 2000, 4000));
       if (cancelled()) return;
       const result = await requestGameApi(`${EQUIPMENTS_API}/${worn.id}/unequip`, { method: 'POST' });
       const after = equipmentInResult(result, worn.id);
@@ -7580,7 +7590,7 @@
       fail(`脫下失敗（${error.message}）`);
       return;
     }
-    await wait(randomGap(6000, 12000));
+    await wait(equipStepGap(settings, 6000, 12000));
     if (cancelled()) return;
     const held = await singleGripHeldWeapon(settings, heroId, worn.type);
     if (cancelled()) return;
@@ -7708,7 +7718,7 @@
       return;
     }
     await requestGameApi(HEROES_API).catch(() => {});
-    await wait(randomGap(4000, 8000));
+    await wait(equipStepGap(settings, 4000, 8000));
     if (cancelled()) return;
     const held = part.id === 'weapon' ? await singleGripHeldWeapon(settings, heroId, replacement.type) : null;
     if (cancelled()) return;
@@ -10198,7 +10208,7 @@
   // 要補給、換裝時人不會下一步就發現，晚幾秒才反應；回傳還要等多久（毫秒），0＝可以動了。
   // 躲紅名不走這裡，太晚躲會被打
   function lowProfileReactionLeft(settings, key) {
-    if (!settings.lowProfileEnabled || fastHunting(settings)) return 0;
+    if (!settings.lowProfileEnabled || fastHunting(settings) || (key === 'equip' && bossPartyOn(settings))) return 0;
     const now = Date.now();
     // 上次反應完很久了才又需要，是新的一次，要重新反應
     if (!lowProfile.reaction || lowProfile.reaction.key !== key || now - lowProfile.reaction.due > 30000) {
@@ -14528,7 +14538,7 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
   const BOSS_PARTY_APART_MILLISECONDS = 20000;
   const BOSS_PARTY_AWAY_MILLISECONDS = 60000;
   // report：最近一場戰報裡隊友角色的狀態；signature：有沒有進展，狀態列寫等了多久用
-  const bossParty = { at: 0, data: null, readingRunId: null, leading: false, apartSince: 0, since: 0, signature: '', report: null, holding: '', blindAlerted: false, stepAt: 0 };
+  const bossParty = { at: 0, data: null, readingRunId: null, leading: false, apartSince: 0, since: 0, signature: '', report: null, holding: '', blindAlerted: false, stepAt: 0, waitTimer: null };
 
   // 目標被避難、換點改走的期間（away）照那邊的走，不管隊友
   function bossPartyOn(settings) {
@@ -14617,7 +14627,37 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     const minutes = (Date.now() - bossParty.since) / 60000;
     setStatus(`［兩人刷王］${reason}${minutes >= 1 ? `（${Math.floor(minutes)} 分鐘沒有進展）` : ''}`);
     bossParty.at = 0;
-    state.timerId = planTick(() => tick(settings), randomGap(5000, 9000));
+    const gap = state.huntInfo && nearBossStage(settings, Number(state.huntInfo.huntStage)) ? randomGap(2000, 4000) : randomGap(5000, 9000);
+    state.timerId = planTick(() => {
+      bossParty.waitTimer = null;
+      tick(settings);
+    }, gap);
+    bossParty.waitTimer = state.timerId;
+    return true;
+  }
+
+  // 王的前一層按前行就會進王那層，兩層都算
+  function nearBossStage(settings, stage) {
+    const boss = Number(settings.bossLoopBossStage) || 0;
+    return boss > 0 && (stage === boss || stage === boss - 1);
+  }
+
+  // 對方打完一場的推播到了：馬上看要不要換裝，不等下一次輪到。只在「等對方」時叫醒，換裝、補給做到一半不能重來
+  function wakeBossPartyFollower() {
+    if (!state.running || bossParty.waitTimer === null || state.timerId !== bossParty.waitTimer) return;
+    backgroundTimer.clearTimeout(state.timerId);
+    bossParty.waitTimer = null;
+    state.timerId = planTick(() => tick(), randomGap(300, 800));
+  }
+
+  // 看不到對方換好武器了沒，只能從冷卻結束起多等幾秒。回傳 true＝已排好下一步
+  function waitBeforeBoss(settings, stage, who) {
+    if (!nearBossStage(settings, stage)) return false;
+    const seconds = Math.max(0, Number(settings.bossLoopBossWaitSeconds) || 0);
+    const left = (serverTimeToLocal(state.huntInfo.huntAvailableAt) || 0) + seconds * 1000 - Date.now();
+    if (!seconds || left <= 0) return false;
+    setStatus(`［兩人刷王］第 ${stage} 層，打王前等 ${who} 換裝、補給，${Math.ceil(left / 1000)} 秒後再打`);
+    state.timerId = planTick(() => tick(settings), left + randomGap(0, 1000));
     return true;
   }
 
@@ -14672,7 +14712,15 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     const info = state.huntInfo;
     const stage = Number(info.huntStage) || 0;
     const signature = [info.huntZone, stage, info.huntAvailableAt, data.huntAvailableAt, data.huntTogether].join('|');
-    if (signature !== bossParty.signature) Object.assign(bossParty, { signature, since: Date.now() });
+    if (signature !== bossParty.signature) {
+      Object.assign(bossParty, { signature, since: Date.now() });
+      // 對方按的那場這邊不一定收得到推播，耐久要重讀才知道武器壞了沒
+      if (!bossParty.leading && settings.equipApiEnabled && Date.now() - state.equipmentsAt > 3000) {
+        state.equipmentsAt = 0;
+        state.timerId = planTick(() => tick(settings), 0);
+        return true;
+      }
+    }
     const who = (data.teammate && data.teammate.nickname) || String(settings.bossLoopMate || '').trim() || '隊友';
     if (!data.teammate || !Array.isArray(data.heroes)) return waitBossParty(settings, partyPoll.name ? `等 ${who} 也把隊友設成你` : '還沒設隊友，請填隊友暱稱');
     const mateResting = noteBossPartyRest(data);
@@ -14709,12 +14757,15 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     if (!atCheck) {
       bossParty.report = null;
       bossParty.holding = '';
-      return false;
+      return waitBeforeBoss(settings, stage, who);
     }
     const hold = bossPartyHoldReason(settings, data, stage);
     if (hold !== bossParty.holding) {
       bossParty.holding = hold;
       bossLoopLog(hold ? `第 ${stage} 層原地狩獵：${hold}` : `第 ${stage} 層檢查過了，繼續往上`);
+    }
+    if (!hold || stage === Number(settings.bossLoopBossStage)) {
+      if (waitBeforeBoss(settings, stage, who)) return true;
     }
     if (!hold) return false;
     if (waitForBusyHuntTeam(settings) || waitForTeammateReady(settings) || waitForHuntCooldown(settings, null)) return true;
