@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         愛吉吉
 // @namespace    local.auto-clicker
-// @version      6.94
+// @version      6.95
 // @description  原地狩獵，可輔助移動到目標關卡（含子區域與地形切換）；可鍛造；體力與血條低時輔助用道具補給；統計戰鬥傷害、治療、控制、擊殺
 // @match        https://myteam.swordgale.online/*
 // @grant        none
@@ -15849,6 +15849,7 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
                 }
                 matchPendingForges(equipments);
                 rememberForgedEquipments(equipments);
+                restoreLostForgeMaterials(equipments);
                 rememberLatestEquipments(equipments);
               } catch {
                 // 格式不對就不記，不影響遊戲
@@ -18772,6 +18773,8 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
       at: forge.time,
       start: hero.actionStart,
       heroId: forge.heroId,
+      ...(forge.heroName ? { heroName: forge.heroName } : {}),
+      ...(forge.noUpload ? { noUpload: true } : {}),
       type: forge.type,
       quantity: forge.materials.reduce((sum, [, quantity]) => sum + quantity, 0),
       materials: forge.materials,
@@ -18955,6 +18958,56 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     writeJsonStorage(OWN_FORGE_MATERIALS_KEY, saved);
     rememberForgedEquipments(matched);
     return true;
+  }
+
+  // 等待中的那筆沒對上（名稱跟送出的不一樣、被別的分頁蓋掉）時，用「鍛造時間」紀錄補：每爐也存了角色、類型、材料和開工時間。
+  // 只看時間和類型不看名稱；前後兩爐都說得通、配方又不同就不猜
+  function restoreLostForgeMaterials(equipments) {
+    // 資料庫開好之前讀到的紀錄是空的，會把每一件都當成漏掉的
+    if (!bigStorage.db && !bigStorage.failed) return;
+    const log = readJsonStorage(FORGE_DURATIONS_KEY, [])
+      .map((entry) => ({ ...entry, startedAt: Date.parse(entry.start) }))
+      .filter((entry) => Number.isFinite(entry.startedAt) && Array.isArray(entry.materials))
+      .sort((first, second) => first.startedAt - second.startedAt);
+    if (!log.length) return;
+    const known = readForgeMaterials();
+    const lost = equipments.filter(
+      (item) => item && item.crafterHeroName && !known.has(String(item.id)) && Date.parse(item.craftedTime) >= log[0].startedAt - 60000
+    );
+    if (!lost.length) return;
+    const saved = readJsonStorage(OWN_FORGE_MATERIALS_KEY, {});
+    const heroNames = new Map(forgeHeroes.map((hero) => [Number(hero.id), hero.name]));
+    const nextStarts = new Map();
+    const lastOfHero = new Map();
+    log.forEach((entry) => {
+      const heroId = Number(entry.heroId);
+      if (lastOfHero.has(heroId)) nextStarts.set(lastOfHero.get(heroId), entry.startedAt);
+      lastOfHero.set(heroId, entry);
+    });
+    const inForge = (entry, time) => time >= entry.startedAt - 60000 && time <= (nextStarts.get(entry) ?? Infinity) + 60000;
+    const taken = (entry) =>
+      Object.values(saved).some((item) => Number(item.heroId) === Number(entry.heroId) && recipeKeyOf(item.materials) === recipeKeyOf(entry.materials) && inForge(entry, Date.parse(item.time)));
+    let changed = false;
+    // 照時間補，先補好的那爐就排除掉，連續漏好幾爐也分得開
+    lost.sort((first, second) => Date.parse(first.craftedTime) - Date.parse(second.craftedTime)).forEach((equipment) => {
+      const craftedAt = Date.parse(equipment.craftedTime);
+      let matches = log.filter(
+        (entry) => entry.type === equipment.type && (entry.heroName || heroNames.get(Number(entry.heroId))) === equipment.crafterHeroName && inForge(entry, craftedAt)
+      );
+      const recipes = () => new Set(matches.map((entry) => `${entry.heroId}|${recipeKeyOf(entry.materials)}`)).size;
+      if (recipes() > 1) matches = matches.filter((entry) => !taken(entry));
+      if (recipes() !== 1) return;
+      const forge = matches[matches.length - 1];
+      saved[equipment.id] = {
+        materials: forge.materials,
+        time: equipment.craftedTime,
+        heroId: Number(forge.heroId),
+        ...(forge.skills ? { skills: forge.skills } : {}),
+        ...(forge.noUpload || forgeNoUploadNow() ? { noUpload: true } : {}),
+      };
+      changed = true;
+    });
+    if (changed) writeJsonStorage(OWN_FORGE_MATERIALS_KEY, saved);
   }
 
   // 鍛造材料：API 不給，自己攔截鍛造請求記，也讀鍛造工具腳本存在 localStorage 的（裝備 id → 材料），別人的只讀不改。
