@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         愛吉吉
 // @namespace    local.auto-clicker
-// @version      6.92
+// @version      6.93
 // @description  原地狩獵，可輔助移動到目標關卡（含子區域與地形切換）；可鍛造；體力與血條低時輔助用道具補給；統計戰鬥傷害、治療、控制、擊殺
 // @match        https://myteam.swordgale.online/*
 // @grant        none
@@ -1690,7 +1690,7 @@
         <div data-role="skill-dex"></div>
         <div class="row"><button data-action="skill-dex-export" title="整本圖鑑存成檔案，傳給朋友用「匯入」打開">匯出圖鑑檔</button><button data-action="skill-dex-import" title="打開朋友傳來的圖鑑檔">匯入</button><input data-role="skill-dex-import" type="file" accept=".json,application/json" style="display:none"><button data-action="reset-skill-dex">清空技能圖鑑</button></div>
         <div class="hint">分享：角色旁邊的「分享」把那個角色的招式整理成文字複製起來，可以直接貼到聊天室；「匯出圖鑑檔」整本存成檔案，朋友按「匯入」就看得到（同名角色會問要不要取代）。每招底下的「最近戰報」是最近 10 場有放這招的戰報號碼，點了在新分頁開遊戲的戰報頁（滑鼠移上去看時間、放幾次、傷害）</div>
-        <div class="hint">次數＝這招一共放了幾次；「平均每場」＝總次數 ÷ 場數（0.3＝大約每 10 場放 3 次，可能是同一場放好幾次）；「N/M 場有放」＝M 場裡有幾場至少放過一次（這欄從 v5.57 開始記）。效果括號是「出這招時有這個效果」的比例，◯＝人名、N＝數字。滑鼠移到那一列看一次完整的戰報範例</div>
+        <div class="hint">次數＝這招一共放了幾次；「平均每場」和「N/M 場有放」只算他<b>有出手</b>的場（M），還沒輪到就打完的不算（從 v6.93 開始記，舊的場次分不出來）：0.3＝大約每 10 場放 3 次，可能是同一場放好幾次；百分比＝觸發率，有幾成的場至少放過一次。效果括號是「出這招時有這個效果」的比例，◯＝人名、N＝數字。滑鼠移到那一列看一次完整的戰報範例</div>
       </details>
       <label class="row"><input data-field="mapEventsEnabled" type="checkbox" style="flex:none;width:auto"> 記地圖事件（戰報裡的紅字、紫字事件）</label>
       <details data-role="map-events-box" style="margin-top:6px"><summary><b>🗺 地圖事件</b>（每張地圖出過哪些紅字、紫字事件）</summary>
@@ -10789,12 +10789,14 @@
     const signature = `api:${report.id}`;
     if (signature === combatStats.lastSignature) return;
     combatStats.lastSignature = signature;
+    let acted = null;
     try {
-      addBattleEffects(battleEffectsOf(splitOnce()));
+      acted = actedNamesOf(splitOnce().uses);
+      addBattleEffects(battleEffectsOf(splitOnce()), acted);
     } catch {
       // 效果認不出來不影響其他統計
     }
-    recordBattle(lines, indented, () => JSON.stringify(report).slice(0, 20000), sides);
+    recordBattle(lines, indented, () => JSON.stringify(report).slice(0, 20000), sides, acted);
   }
 
   function battleInputOfReport(report) {
@@ -10832,7 +10834,7 @@
   }
 
   // rawReport：認不出來時保存的原始內容，用函式包著，正常時不用產生
-  function recordBattle(lines, indented, rawReport, sides = null) {
+  function recordBattle(lines, indented, rawReport, sides = null, acted = null) {
     const { members, flagged } = parseBattle(lines, indented, sides);
     combatStats.lastReport = formatBattleReport(lines, indented, flagged);
     // 分不出行時整份戰報會黏成一兩行，解析出來的「角色」會是一大串文字，寧可不算也不要把垃圾放進統計
@@ -10853,9 +10855,28 @@
       Object.entries(battleStats.skills).forEach(([skill, skillStats]) => {
         addStats(total.skills[skill] || (total.skills[skill] = emptyStats(SKILL_FIELDS)), skillStats, SKILL_FIELDS);
       });
+      if (!acted || !acted.has(name)) return;
+      const own = actedStatsOf(name);
+      own.battles++;
+      Object.entries(battleStats.skills).forEach(([skill, { casts }]) => {
+        const count = own.skills[skill] || (own.skills[skill] = { casts: 0, battles: 0 });
+        count.casts += casts;
+        if (casts) count.battles++;
+      });
     });
     saveStatsLater(saveCombatStats);
     renderCombatStatsLater();
+  }
+
+  // 只算他有出手的場：還沒輪到就打完的場不能拿來當觸發率的分母。舊的累計分不出來，從有這份的那場起另外算
+  function actedStatsOf(name) {
+    const acted = combatStats.acted || (combatStats.acted = {});
+    return acted[name] || (acted[name] = { battles: 0, skills: {}, effects: {} });
+  }
+
+  function perBattleText(count, battles) {
+    const average = count / battles;
+    return average < 1 ? average.toFixed(2) : average.toFixed(1);
   }
 
   function sumMembers(members) {
@@ -10893,22 +10914,28 @@
   }
 
   // 每個角色各招的傷害；key 用來在重畫後保留展開狀態
-  function skillDetailsHtml(members, key) {
+  function skillDetailsHtml(members, key, acted = null) {
     const totalDamage = sumMembers(members).damage;
     const sections = Object.entries(members)
       .filter(([, memberStats]) => Object.keys(memberStats.skills).length > 0)
       .sort(byDamage)
       .map(([name, memberStats]) => {
+        const own = (acted && acted[name]) || { battles: 0, skills: {} };
+        const rate = (skill) => {
+          if (!own.battles) return '';
+          const count = own.skills[skill] || { casts: 0, battles: 0 };
+          return `<br><span style="color:${SKILL_DEX_DIM};white-space:nowrap" title="他有出手的 ${own.battles} 場裡，${count.battles} 場有放、共 ${count.casts} 次">${percentText(count.battles, own.battles)}・${perBattleText(count.casts, own.battles)}/場</span>`;
+        };
         const rows = Object.entries(memberStats.skills)
           .sort(byDamage)
           .map(([skill, skillStats]) => `<tr><td>${escapeHtml(skill)}</td><td>${formatAmount(skillStats.damage)}</td>
-            <td>${percentText(skillStats.damage, memberStats.damage)}</td><td>${skillStats.casts}</td></tr>`)
+            <td>${percentText(skillStats.damage, memberStats.damage)}</td><td>${skillStats.casts}${rate(skill)}</td></tr>`)
           .join('');
-        return `<div style="margin-top:4px"><b>${escapeHtml(name)}</b> ${formatAmount(memberStats.damage)}（佔全隊 ${percentText(memberStats.damage, totalDamage)}）</div>
+        return `<div style="margin-top:4px"><b>${escapeHtml(name)}</b> ${formatAmount(memberStats.damage)}（佔全隊 ${percentText(memberStats.damage, totalDamage)}）${own.battles ? `・有出手 ${own.battles} 場` : ''}</div>
           <table class="combat"><tr><th>技能</th><th>傷害</th><th>佔比</th><th>次數</th></tr>${rows}</table>`;
       })
       .join('');
-    return `<details data-skill-details="${key}"><summary>各技能傷害</summary>${sections || '沒有造成傷害'}</details>`;
+    return `<details data-skill-details="${key}"><summary>各技能傷害</summary>${sections || '沒有造成傷害'}${acted ? '<div class="hint">次數底下＝觸發率（有放的場 ÷ 他有出手的場）・有出手的場平均放幾次；還沒輪到他就打完的場不算</div>' : ''}</details>`;
   }
 
   function combatQuickText() {
@@ -10982,7 +11009,7 @@
     container.innerHTML = `
       <div><b>上一場</b></div>${combatTableHtml(combatStats.last)}${skillDetailsHtml(combatStats.last, 'last')}${battleEffectsHtml(combatStats.lastEffects, 'last-effects')}
       <div style="margin-top:6px"><b>累計 ${battles} 場</b>（${new Date(combatStats.since).toLocaleString('zh-TW', { hour12: false })} 起，約 ${minutes} 分鐘）</div>
-      ${combatTableHtml(combatStats.members)}${skillDetailsHtml(combatStats.members, 'total')}${battleEffectsHtml(combatStats.effects, 'total-effects', battles)}
+      ${combatTableHtml(combatStats.members)}${skillDetailsHtml(combatStats.members, 'total', combatStats.acted || {})}${battleEffectsHtml(combatStats.effects, 'total-effects', combatStats.acted || {})}
       <div>平均每場：傷害 ${formatAmount(total.damage / battles)}、回血 ${formatAmount(total.healthHealing / battles)}、
         回體 ${formatAmount(total.staminaHealing / battles)}、控制 ${(total.controls / battles).toFixed(1)}、增益 ${(total.buffs / battles).toFixed(1)}、解除 ${(total.cleanses / battles).toFixed(1)}、擊殺 ${(total.kills / battles).toFixed(1)}、
         承受傷害 ${formatAmount(total.damageTaken / battles)}</div>
@@ -11002,7 +11029,7 @@
     return effects;
   }
 
-  function addBattleEffects(effects) {
+  function addBattleEffects(effects, acted) {
     combatStats.lastEffects = effects;
     const total = combatStats.effects || (combatStats.effects = {});
     Object.entries(effects).forEach(([name, tags]) => {
@@ -11010,25 +11037,31 @@
       Object.entries(tags).forEach(([tag, count]) => {
         if (tag in own || Object.keys(own).length < SKILL_DEX_EFFECT_LIMIT * 2) own[tag] = (own[tag] || 0) + count;
       });
+      if (!acted.has(name)) return;
+      const actedEffects = actedStatsOf(name).effects;
+      Object.entries(tags).forEach(([tag, count]) => {
+        if (tag in own) actedEffects[tag] = (actedEffects[tag] || 0) + count;
+      });
     });
   }
 
   // 深色底上 #888 太暗看不清
   const SKILL_DEX_DIM = '#c4c4cc';
 
-  // battles 有給（累計）就多顯示平均每場幾次
-  function battleEffectsHtml(effects, key, battles = 0) {
+  // acted 有給（累計）就多顯示有出手的場平均每場幾次
+  function battleEffectsHtml(effects, key, acted = null) {
     const rows = Object.entries(effects || {})
       .filter(([, tags]) => Object.keys(tags).length)
       .map(([name, tags]) => {
+        const own = (acted && acted[name]) || { battles: 0, effects: {} };
         const list = Object.entries(tags)
           .sort(([, first], [, second]) => second - first)
-          .map(([tag, count]) => `${escapeHtml(tag)} ×${count}${battles ? `<span style="color:${SKILL_DEX_DIM}">（平均每場 ${(count / battles).toFixed(count < battles ? 2 : 1)} 次）</span>` : ''}`)
+          .map(([tag, count]) => `${escapeHtml(tag)} ×${count}${own.battles ? `<span style="color:${SKILL_DEX_DIM}">（平均每場 ${perBattleText(own.effects[tag] || 0, own.battles)} 次）</span>` : ''}`)
           .join('、');
         return `<div style="margin-top:3px"><b>${escapeHtml(name)}</b>：${list}</div>`;
       })
       .join('');
-    return `<details data-skill-details="${key}"><summary>放了哪些效果</summary>${rows || '<div class="hint">沒有看到效果</div>'}<div class="hint">◯＝人名、N＝數字</div></details>`;
+    return `<details data-skill-details="${key}"><summary>放了哪些效果</summary>${rows || '<div class="hint">沒有看到效果</div>'}<div class="hint">◯＝人名、N＝數字${acted ? '；平均每場只算他有出手的場' : ''}</div></details>`;
   }
 
   function resetCombatStats() {
@@ -11051,6 +11084,7 @@
   const SKILL_DEX_KEY = 'aijijiSkillDex';
   const SKILL_DEX_SEEN_LIMIT = 200;
   const SKILL_DEX_EFFECT_LIMIT = 30;
+  const SELF_STATE_SKILL = '（自身狀態變化）';
   // 角色名字後面接這些是「被怎樣」：中了持續傷害（因疫病受到了 8 點傷害）、被敵人弄的狀態（被叮的地方很癢），不是自己出招
   const SKILL_DEX_PASSIVE_PATTERN = /^(?:因|被|受到|遭)/;
   // 打完順便回血（吸取了 223 點生命值）算上一招的效果
@@ -11157,8 +11191,10 @@
       }
       const borrowed = findBorrowedAttack(line);
       if (borrowed) {
-        if (party.has(borrowed.name)) start(borrowed.name, borrowed.skill, line, index);
-        else current = null;
+        if (party.has(borrowed.name)) {
+          start(borrowed.name, borrowed.skill, line, index);
+          current.isBorrowed = true;
+        } else current = null;
         return;
       }
       const name = leadingName(line);
@@ -11194,9 +11230,14 @@
         current = null;
         return;
       }
-      start(name, rest.startsWith('的') ? '（自身狀態變化）' : skillName(line, name, otherNames(line, name)), line, index);
+      start(name, rest.startsWith('的') ? SELF_STATE_SKILL : skillName(line, name, otherNames(line, name)), line, index);
     });
     return { uses, otherNames, damaged: sides ? sides.damaged : [] };
+  }
+
+  // 這場輪到過、自己出過手的人；裝備發動、反擊、狀態變化在沒輪到他時也會發生，不算出手
+  function actedNamesOf(uses) {
+    return new Set(uses.filter((use) => !use.isGear && !use.isBorrowed && use.skill !== SELF_STATE_SKILL).map((use) => use.actor));
   }
 
   function skillEffectTag(clause, otherNames) {
@@ -11268,14 +11309,14 @@
 
   // 6.71 以前用角色名字記，看到同名角色時併進它的種類；別人分享匯入的不併，名字可能撞到
   function mergeSkillDexHero(target, source) {
-    ['battles', 'trackedBattles'].forEach((field) => (target[field] = (target[field] || 0) + (source[field] || 0)));
+    ['battles', 'trackedBattles', 'actedBattles'].forEach((field) => (target[field] = (target[field] || 0) + (source[field] || 0)));
     Object.entries(source.skills || {}).forEach(([skill, from]) => {
       const to = target.skills[skill];
       if (!to) {
         target.skills[skill] = from;
         return;
       }
-      ['casts', 'damage', 'hits', 'crits', 'kills', 'hpHeal', 'spHeal', 'durHeal', 'castBattles'].forEach((field) => (to[field] = (to[field] || 0) + (from[field] || 0)));
+      ['casts', 'damage', 'hits', 'crits', 'kills', 'hpHeal', 'spHeal', 'durHeal', 'castBattles', 'actedCasts', 'actedCastBattles'].forEach((field) => (to[field] = (to[field] || 0) + (from[field] || 0)));
       to.maxDamage = Math.max(to.maxDamage || 0, from.maxDamage || 0);
       Object.entries(from.effects || {}).forEach(([tag, count]) => (to.effects[tag] = (to.effects[tag] || 0) + count));
       if ((from.sample || []).length > (to.sample || []).length) to.sample = from.sample;
@@ -11309,6 +11350,7 @@
     const dexKey = (name) => (fighters.get(name) || { type: name }).type;
     const present = new Set([...sides.party, ...uses.map((use) => use.actor)]);
     const counted = new Set();
+    const actedKeys = new Set([...actedNamesOf(uses)].map(dexKey));
     present.forEach((name) => {
       const key = dexKey(name);
       const hero = skillDex.heroes[key] || (skillDex.heroes[key] = { battles: 0, skills: {} });
@@ -11324,6 +11366,7 @@
       counted.add(key);
       hero.battles++;
       hero.trackedBattles = (hero.trackedBattles || 0) + 1;
+      if (actedKeys.has(key)) hero.actedBattles = (hero.actedBattles || 0) + 1;
     });
     // 這場每招放幾次、打多少：{ 'actor\nskill': { entry, damage, casts } }
     const thisBattle = new Map();
@@ -11340,7 +11383,9 @@
       if (!thisBattle.has(key)) {
         thisBattle.set(key, { entry, damage: 0, casts: 0 });
         entry.castBattles = (entry.castBattles || 0) + 1;
+        if (actedKeys.has(heroKey)) entry.actedCastBattles = (entry.actedCastBattles || 0) + 1;
       }
+      if (actedKeys.has(heroKey)) entry.actedCasts = (entry.actedCasts || 0) + 1;
       const battle = thisBattle.get(key);
       battle.casts++;
       battle.damage += effects.damage;
@@ -11402,6 +11447,12 @@
     return names.slice(0, 6).map(label).join('、') + (names.length > 6 ? ` 等 ${names.length} 隻` : '');
   }
 
+  // 還沒有「有出手的場」可算（剛更新、匯入的舊圖鑑）時，照舊用全部的場
+  function skillDexRate(hero, entry) {
+    if (hero.actedBattles) return { casts: entry.actedCasts || 0, castBattles: entry.actedCastBattles || 0, battles: hero.actedBattles, average: perBattleText(entry.actedCasts || 0, hero.actedBattles), acted: true };
+    return { castBattles: entry.castBattles || 0, battles: hero.trackedBattles || 0, average: perBattleText(entry.casts, Math.max(1, hero.battles)), acted: false };
+  }
+
   function renderSkillDex() {
     skillDexRenderPending = false;
     const container = panel.querySelector('[data-role="skill-dex"]');
@@ -11423,11 +11474,12 @@
               .slice(0, 6)
               .map(([tag, count]) => `${escapeHtml(tag)}<span style="color:${SKILL_DEX_DIM}">（${percentText(count, entry.casts)}）</span>`);
             const numbers = skillDexNumbers(entry);
-            const perBattle = entry.casts / Math.max(1, hero.battles);
-            const appeared = hero.trackedBattles && entry.castBattles
-              ? `<br><span style="color:${SKILL_DEX_DIM}" title="開始記這欄之後的 ${hero.trackedBattles} 場裡，有幾場放過這招">${entry.castBattles}/${hero.trackedBattles} 場有放（${percentText(entry.castBattles, hero.trackedBattles)}）</span>`
+            const rate = skillDexRate(hero, entry);
+            const scope = rate.acted ? `他有出手的 ${rate.battles} 場` : `全部 ${rate.battles} 場`;
+            const appeared = rate.battles && (rate.acted || rate.castBattles)
+              ? `<br><span style="color:${SKILL_DEX_DIM}" title="${scope}裡，有幾場放過這招">${rate.castBattles}/${rate.battles} 場有放（${percentText(rate.castBattles, rate.battles)}）</span>`
               : '';
-            return `<tr title="${escapeHtml(entry.sample.join('\n'))}"><td><b>${escapeHtml(skill)}</b><br><button data-action="skill-dex-delete-skill" data-name="${escapeHtml(name)}" data-skill="${escapeHtml(skill)}" style="padding:0 6px;font-size:11px" title="刪掉這一招（例如狀態、事件被誤記成招式）">刪除</button></td><td style="white-space:nowrap">${entry.casts} 次<br><span style="color:${SKILL_DEX_DIM}" title="總次數 ÷ ${hero.battles} 場">平均每場 ${perBattle < 1 ? perBattle.toFixed(2) : perBattle.toFixed(1)} 次</span>${appeared}</td>
+            return `<tr title="${escapeHtml(entry.sample.join('\n'))}"><td><b>${escapeHtml(skill)}</b><br><button data-action="skill-dex-delete-skill" data-name="${escapeHtml(name)}" data-skill="${escapeHtml(skill)}" style="padding:0 6px;font-size:11px" title="刪掉這一招（例如狀態、事件被誤記成招式）">刪除</button></td><td style="white-space:nowrap">${entry.casts} 次<br><span style="color:${SKILL_DEX_DIM}" title="${rate.acted ? `${scope}裡放了 ${rate.casts} 次` : `總次數 ÷ ${hero.battles} 場`}">平均每場 ${rate.average} 次</span>${appeared}</td>
               <td>${[...numbers.map(escapeHtml), ...effects].join('<br>') || `<span style="color:${SKILL_DEX_DIM}">沒看到效果</span>`}${skillDexRecentHtml(entry)}</td></tr>`;
           })
           .join('');
@@ -11435,7 +11487,7 @@
         const key = `hero:${name}`;
         const names = skillDexNamesText(hero);
         const mates = Object.values(hero.names || {}).some((seen) => seen.owner === 'mate');
-        return `<details data-skill-dex-open="${escapeHtml(key)}" ${skillDexOpen.has(key) ? 'open' : ''}><summary><b>${escapeHtml(name)}</b>（${Object.keys(hero.skills).length} 招，${hero.battles} 場）${mates ? '<span style="color:#60a5fa">含隊友</span>' : ''}${imported}${names ? `<br><span style="color:${SKILL_DEX_DIM};font-size:11px">${escapeHtml(names)}</span>` : ''}<button data-action="skill-dex-share" data-name="${escapeHtml(name)}" style="margin-left:6px;padding:0 6px" title="把這個角色的招式整理成文字，複製起來貼給朋友">分享</button><button data-action="skill-dex-delete" data-name="${escapeHtml(name)}" style="margin-left:6px;padding:0 6px" title="刪掉這一筆（例如召喚物、幸運事件被誤記成角色）">刪除</button></summary>
+        return `<details data-skill-dex-open="${escapeHtml(key)}" ${skillDexOpen.has(key) ? 'open' : ''}><summary><b>${escapeHtml(name)}</b>（${Object.keys(hero.skills).length} 招，${hero.battles} 場${hero.actedBattles ? `，有出手 ${hero.actedBattles} 場` : ''}）${mates ? '<span style="color:#60a5fa">含隊友</span>' : ''}${imported}${names ? `<br><span style="color:${SKILL_DEX_DIM};font-size:11px">${escapeHtml(names)}</span>` : ''}<button data-action="skill-dex-share" data-name="${escapeHtml(name)}" style="margin-left:6px;padding:0 6px" title="把這個角色的招式整理成文字，複製起來貼給朋友">分享</button><button data-action="skill-dex-delete" data-name="${escapeHtml(name)}" style="margin-left:6px;padding:0 6px" title="刪掉這一筆（例如召喚物、幸運事件被誤記成角色）">刪除</button></summary>
           <table class="combat"><tr><th>技能</th><th>次數</th><th>效果</th></tr>${rows}</table></details>`;
       })
       .join('');
@@ -11468,14 +11520,14 @@
     const skills = Object.entries(hero.skills)
       .sort(([, first], [, second]) => second.casts - first.casts)
       .map(([skill, entry]) => {
-        const perBattle = entry.casts / Math.max(1, hero.battles);
+        const rate = skillDexRate(hero, entry);
         const effects = Object.entries(entry.effects)
           .sort(([, first], [, second]) => second - first)
           .slice(0, 6)
           .map(([tag, count]) => `${tag}（${percentText(count, entry.casts)}）`);
         const recent = (entry.recent || []).slice(0, 5).map((battle) => `#${battle.report}`);
         return [
-          `■ ${skill}：${entry.casts} 次，平均每場 ${perBattle < 1 ? perBattle.toFixed(2) : perBattle.toFixed(1)} 次${hero.trackedBattles && entry.castBattles ? `，${entry.castBattles}/${hero.trackedBattles} 場有放` : ''}`,
+          `■ ${skill}：${entry.casts} 次，平均每場 ${rate.average} 次${rate.battles && rate.castBattles ? `，${rate.castBattles}/${rate.battles} 場有放（${percentText(rate.castBattles, rate.battles)}）` : ''}`,
           ...skillDexNumbers(entry).map((line) => `　${line}`),
           effects.length ? `　效果：${effects.join('、')}` : '',
           recent.length ? `　最近戰報：${recent.join(' ')}` : '',
