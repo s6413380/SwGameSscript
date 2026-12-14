@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         愛吉吉
 // @namespace    local.auto-clicker
-// @version      6.96
+// @version      6.97
 // @description  原地狩獵，可輔助移動到目標關卡（含子區域與地形切換）；可鍛造；體力與血條低時輔助用道具補給；統計戰鬥傷害、治療、控制、擊殺
 // @match        https://myteam.swordgale.online/*
 // @grant        none
@@ -266,7 +266,7 @@
   ];
   const EQUIP_GRIPS = [
     ['', '不限（換同類型）'],
-    ['single', '單持（一把單手武器，可配盾）'],
+    ['single', '單持（只拿一把，可配盾；要拿太刀這類就在武器勾類型）'],
     ['dual', '雙持（兩把單手武器，或兩把太刀）'],
     ['two', '雙手武器'],
   ];
@@ -6143,6 +6143,8 @@
     if (part.id === 'weapon' && plan.grip === 'dual' && TWO_HAND_WEAPONS.includes(heldType)) types = [...ONE_HAND_WEAPONS, heldType];
     if (part.id === 'weapon' && plan.grip === 'two') types = TWO_HAND_WEAPONS;
     const chosen = plan.parts[part.id].types;
+    // 單持是「只拿一把」：勾了太刀這類雙手武器就照勾的，不然交集是空的、永遠換不到
+    if (chosen.length && part.id === 'weapon' && plan.grip === 'single') return chosen;
     if (chosen.length) return types.filter((type) => chosen.includes(type));
     // 沒特別勾類型：拿單手錘的就只換單手錘，勾了「自由換類型」才照持法換別類
     if (!plan.freeType && heldType && types.includes(heldType)) return [heldType];
@@ -6260,7 +6262,7 @@
       <label style="display:block">${checkbox('fill', plan.fill)} 部位空著就補上（雙持缺一把也補；雙手武器、雙持不補盾）</label>
       <label style="display:block">${checkbox('freeType', plan.freeType)} 自由換類型（不勾＝身上拿什麼就只換什麼，例如拿單手錘只換單手錘）</label>
       ${partRows}
-      <div class="hint">預設只換成身上那件的同類型；部位裡有勾類型就照勾的，勾「自由換類型」才照持法換別類（單持、雙持換單手武器，雙手換雙手武器）。個別設定的角色不看「只換同名裝備」，要限定就在部位裡勾指定裝備</div>
+      <div class="hint">預設只換成身上那件的同類型；部位裡有勾類型就照勾的，勾「自由換類型」才照持法換別類（單持、雙持換單手武器，雙手換雙手武器）。單持時身上拿兩把會脫掉一把，留符合條件的那把。個別設定的角色不看「只換同名裝備」，要限定就在部位裡勾指定裝備</div>
     </details>`;
   }
 
@@ -6683,6 +6685,11 @@
     return state.equipments.filter((equipment) => equipment.equipped === slot.heroId && types.includes(equipment.type)).length;
   }
 
+  // 單持只該拿一把：脫之前拿兩把也不補回兩把
+  function emptiedSlotExpected(settings, slot) {
+    return isSingleGripWeapon(settings, slot.heroId, slot.type) ? Math.min(1, slot.expected) : slot.expected;
+  }
+
   function saveEmptiedSlots() {
     try {
       localStorage.setItem(EMPTIED_SLOTS_KEY, JSON.stringify([...emptiedEquipSlots]));
@@ -6763,15 +6770,17 @@
     if (scriptHunting()) return;
     const options = { isCancelled: scriptHunting, manual: true };
     const runUntilDone = (start) => Promise.race([new Promise((resolve) => start(resolve).catch(resolve)), wait(90000)]);
-    const worn = findWornEquipmentNeedingSwap(settings);
-    const missing = worn ? null : findMissingEquipment(settings);
-    if (!worn && !missing) return;
+    const extra = findExtraWeapon(settings);
+    const worn = extra ? null : findWornEquipmentNeedingSwap(settings);
+    const missing = extra || worn ? null : findMissingEquipment(settings);
+    if (!extra && !worn && !missing) return;
     manualSupply.equipping = true;
     try {
       // 人看到耐久低了才去換，晚幾秒
       await wait(randomGap(1500, 4000));
       if (scriptHunting()) return;
-      if (worn) await runUntilDone((resolve) => swapEquipmentByApi(settings, worn, { ...options, onDone: resolve }));
+      if (extra) await runUntilDone((resolve) => removeExtraWeaponByApi(settings, extra, { ...options, onDone: resolve }));
+      else if (worn) await runUntilDone((resolve) => swapEquipmentByApi(settings, worn, { ...options, onDone: resolve }));
       else await runUntilDone((resolve) => fillEquipmentByApi(settings, missing, { ...options, onDone: resolve }));
     } finally {
       manualSupply.equipping = false;
@@ -7198,6 +7207,63 @@
     return Boolean(hero && Number.isFinite(Number(hero.actionState)) && Number(hero.actionState) !== 0);
   }
 
+  function isSingleGripWeapon(settings, heroId, type) {
+    const plan = equipHeroPlan(settings, heroId);
+    const part = equipPartOf(type);
+    return Boolean(plan && plan.grip === 'single' && part && part.id === 'weapon');
+  }
+
+  // 持法選單持卻拿兩把：留類型對、符合條件、耐久夠的那把（都一樣就留耐久高的），回傳要脫掉的
+  function findExtraWeapon(settings) {
+    for (const heroId of equipHeroIds(settings)) {
+      if (heroResting(heroId)) continue;
+      const weapons = state.equipments.filter((equipment) => equipment.equipped === heroId && isSingleGripWeapon(settings, heroId, equipment.type) && isMonitoredEquipment(settings, equipment));
+      if (weapons.length < 2) continue;
+      const types = equipPartTypes(equipHeroPlan(settings, heroId), EQUIP_PARTS[0]);
+      const rank = (equipment) => [types.includes(equipment.type), wornMeetsConditions(settings, equipment), equipment.dur >= equipmentMinDurability(settings, heroId, equipment), equipment.dur].map(Number);
+      const keep = weapons.reduce((best, equipment) => {
+        const [first, second] = [rank(equipment), rank(best)];
+        const index = first.findIndex((value, position) => value !== second[position]);
+        return index !== -1 && first[index] > second[index] ? equipment : best;
+      });
+      const extra = weapons.find((equipment) => equipment !== keep && !state.equipApiSkipped.has(equipment.id));
+      if (extra) return extra;
+    }
+    return null;
+  }
+
+  async function removeExtraWeaponByApi(settings, extra, { onDone = null, isCancelled = null } = {}) {
+    const runId = state.runId;
+    const cancelled = isCancelled || (() => runId !== state.runId);
+    const finish = onDone || (() => continueAfterItem(settings));
+    const hero = state.heroStats.get(extra.equipped);
+    const who = `[換裝] ${hero ? hero.name : extra.equipped} 的${extra.type}「${extra.name}」`;
+    let problem = '';
+    try {
+      await requestGameApi(HEROES_API);
+      await wait(randomGap(2000, 4000));
+      if (cancelled()) return;
+      const result = await requestGameApi(`${EQUIPMENTS_API}/${extra.id}/unequip`, { method: 'POST' });
+      const after = equipmentInResult(result, extra.id);
+      if (after && after.equipped === null) {
+        state.equipments = result.equipments;
+        state.equipmentsAt = Date.now();
+      } else problem = `脫下沒有生效（伺服器回應：${describeEquipResult(result)}）`;
+    } catch (error) {
+      problem = `脫下失敗（${error.message}）`;
+    }
+    if (problem) {
+      state.equipApiSkipped.add(extra.id);
+      equipSkipReasons.set(extra.id, problem);
+      state.equipmentsAt = 0;
+    }
+    const message = problem ? `${who} ✗ 單持只拿一把，${problem}` : `${who} → 單持只拿一把，脫下多的這把`;
+    logItemUse(message);
+    if (cancelled()) return;
+    setStatus(message);
+    finish();
+  }
+
   function findWornEquipmentNeedingSwap(settings) {
     const worn = state.equipments.filter((equipment) => isMonitoredEquipment(settings, equipment) && !heroResting(equipment.equipped) && !state.equipApiSkipped.has(equipment.id));
     return (
@@ -7384,6 +7450,8 @@
   let fillSkipClearedAt = Date.now();
   // 穿上去件數沒變＝這個部位穿不了更多，重找只會一直換來換去，不重找
   const fillStuckKeys = new Set();
+  // 拿這類武器時補這個部位會把武器擠下來（例如拿太刀補盾）：「補空記號:武器類型」，不然盾和武器會輪流互換
+  const fillKnocksWeaponKeys = new Set();
 
   function retrySkippedFills() {
     if (Date.now() - fillSkipClearedAt < FILL_RETRY_MILLISECONDS) return;
@@ -7401,6 +7469,7 @@
         if (!plan.parts[part.id].on || state.equipApiSkipped.has(fillKey(heroId, part))) continue;
         const worn = state.equipments.filter((equipment) => equipment.equipped === heroId && part.types.includes(equipment.type)).length;
         if (worn >= expectedPartCount(plan, part, heroId)) continue;
+        if (part.id !== 'weapon' && state.equipments.some((equipment) => equipment.equipped === heroId && fillKnocksWeaponKeys.has(`${fillKey(heroId, part)}:${equipment.type}`))) continue;
         // 雙持少一把：照另一手拿的類型補（兩把太刀的就補太刀）
         const held = state.equipments.find((equipment) => equipment.equipped === heroId && part.types.includes(equipment.type));
         return { heroId, part, worn, replacement: pickIdleEquipment(settings, plan, part, heroId, held ? held.type : null) };
@@ -7528,7 +7597,7 @@
     for (const [equipmentId, slot] of emptiedEquipSlots) {
       const wearing = emptiedSlotWearing(slot);
       // 隊伍還沒讀到（剛重整）時不能當成不在隊上而丟掉
-      if (wearing >= slot.expected || (team.size && !team.has(slot.heroId))) {
+      if (wearing >= emptiedSlotExpected(settings, slot) || (team.size && !team.has(slot.heroId))) {
         emptiedEquipSlots.delete(equipmentId);
         saveEmptiedSlots();
         continue;
@@ -7603,7 +7672,18 @@
     await requestGameApi(HEROES_API).catch(() => {});
     await wait(randomGap(4000, 8000));
     if (cancelled()) return;
+    const weaponsBefore = state.equipments.filter((equipment) => equipment.equipped === heroId && EQUIP_PARTS[0].types.includes(equipment.type));
     const problem = await putOnEquipmentByApi(heroId, replacement);
+    if (!problem && part.id !== 'weapon') {
+      weaponsBefore
+        .filter((weapon) => state.equipments.some((equipment) => equipment.id === weapon.id && equipment.equipped === null))
+        .forEach((weapon) => {
+          fillKnocksWeaponKeys.add(`${fillKey(heroId, part)}:${weapon.type}`);
+          emptiedEquipSlots.set(weapon.id, { heroId, type: weapon.type, name: weapon.name, expected: weaponsBefore.length });
+          saveEmptiedSlots();
+          logItemUse(`${who} 把${weapon.type}「${weapon.name}」擠下來了，先穿回武器，之後拿${weapon.type}時不再補${part.name}`);
+        });
+    }
     if (cancelled()) return;
     if (problem) {
       state.equipmentsAt = 0;
@@ -13136,7 +13216,7 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     else if (supplying) issues.push({ text: '補給／換裝中' });
     emptiedEquipSlots.forEach((slot, equipmentId) => {
       const wearing = emptiedSlotWearing(slot);
-      if (wearing >= slot.expected) {
+      if (wearing >= emptiedSlotExpected(settings, slot)) {
         emptiedEquipSlots.delete(equipmentId);
         saveEmptiedSlots();
         return;
@@ -13707,6 +13787,12 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
           .then(() => {
             if (runId === state.runId) tick(settings);
           });
+        return;
+      }
+      const extra = findExtraWeapon(settings);
+      if (extra) {
+        if (waitToReact(settings, 'equip', '換裝')) return;
+        removeExtraWeaponByApi(settings, extra);
         return;
       }
       const worn = findWornEquipmentNeedingSwap(settings);
@@ -23379,10 +23465,12 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
   // 遊戲畫面按打怪／前行／後退時：有出戰的人空手就不送，回錯誤讓遊戲照常顯示提示
   function nakedHuntReason() {
     if (manualSupply.equipping) return '換裝中（脫下到穿上中間身上是空的），換好再打';
+    if (!emptiedEquipSlots.size) return '';
+    const settings = readSettingsFromPanel();
     const team = new Set(state.huntTeamIds);
     for (const slot of emptiedEquipSlots.values()) {
       if (team.size && !team.has(slot.heroId)) continue;
-      if (heroResting(slot.heroId) || emptiedSlotWearing(slot) >= slot.expected) continue;
+      if (heroResting(slot.heroId) || emptiedSlotWearing(slot) >= emptiedSlotExpected(settings, slot)) continue;
       const hero = state.heroStats.get(slot.heroId);
       return `${hero ? hero.name : slot.heroId} 的${slot.type}脫下了還沒穿回去，先穿上再打（愛吉吉擋下）`;
     }
