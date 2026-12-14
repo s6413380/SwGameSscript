@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         愛吉吉
 // @namespace    local.auto-clicker
-// @version      6.91
+// @version      6.92
 // @description  原地狩獵，可輔助移動到目標關卡（含子區域與地形切換）；可鍛造；體力與血條低時輔助用道具補給；統計戰鬥傷害、治療、控制、擊殺
 // @match        https://myteam.swordgale.online/*
 // @grant        none
@@ -267,7 +267,7 @@
   const EQUIP_GRIPS = [
     ['', '不限（換同類型）'],
     ['single', '單持（一把單手武器，可配盾）'],
-    ['dual', '雙持（兩把單手武器）'],
+    ['dual', '雙持（兩把單手武器，或兩把太刀）'],
     ['two', '雙手武器'],
   ];
   const equipPlanView = { heroes: [], open: new Set() };
@@ -498,6 +498,7 @@
     equipApiAvoidEnchants: '爆炸',
     equipDurabilityRules: '',
     equipApiSameName: false,
+    equipSwapMismatchEnabled: false,
     equipApiPauseWhenEmpty: true,
     // 組隊時沒有可替換的裝備就離開隊伍：隊友打怪時自己的腳本沒在掛機（不會暫停），沒裝備還被拖著打會壞光
     equipEmptyLeaveParty: true,
@@ -1497,6 +1498,8 @@
           <div class="row">個別裝備<input data-field="equipDurabilityRules" placeholder="項鍊=3、短刀=5、某某之劍=2" style="flex:1;min-width:0"></div>
           <div class="hint">本身耐久就低的裝備另外設門檻：類型或裝備名稱=耐久，「、」分隔；名稱寫一部分就對得到，名稱比類型優先。有寫到的裝備不管角色個別設定，都照這裡的換</div>
           <label class="row"><input data-field="equipApiSameName" type="checkbox" style="flex:none;width:auto"> 只換同名裝備（不勾＝同類型都可以）</label>
+          <label class="row"><input data-field="equipSwapMismatchEnabled" type="checkbox" style="flex:none;width:auto"> <b>身上不符合條件的也換掉</b>（耐久還夠也換）</label>
+          <div class="hint">不勾＝耐久低才換，條件只用來挑新的。勾了就連身上正穿著的也檢查數值、附魔、指定裝備（雙持兩把都看），有符合的閒置裝備才換，沒有就繼續穿、不會暫停</div>
           <label class="row"><input data-field="equipApiPauseWhenEmpty" type="checkbox" style="flex:none;width:auto"> 沒有可替換的裝備就暫停</label>
           <label class="row"><input data-field="equipEmptyLeaveParty" type="checkbox" style="flex:none;width:auto"> 組隊中沒有可替換的裝備就<b>離開隊伍</b>（隊友在打、自己沒開狩獵也會）</label>
           <label class="row"><input data-field="equipEmptyMoveEnabled" type="checkbox" style="flex:none;width:auto"> 沒有可替換的裝備就改去（勾了就不暫停）</label>
@@ -7196,15 +7199,21 @@
   }
 
   function findWornEquipmentNeedingSwap(settings) {
+    const worn = state.equipments.filter((equipment) => isMonitoredEquipment(settings, equipment) && !heroResting(equipment.equipped) && !state.equipApiSkipped.has(equipment.id));
     return (
-      state.equipments.find(
-        (equipment) =>
-          isMonitoredEquipment(settings, equipment) &&
-          !heroResting(equipment.equipped) &&
-          equipment.dur < equipmentMinDurability(settings, equipment.equipped, equipment) &&
-          !state.equipApiSkipped.has(equipment.id)
-      ) || null
+      worn.find((equipment) => equipment.dur < equipmentMinDurability(settings, equipment.equipped, equipment)) ||
+      // 先確定有得換才回傳：耐久還夠，不能因為沒有替換的就走到「沒有可替換的裝備」去暫停或離隊
+      (settings.equipSwapMismatchEnabled && worn.find((equipment) => !wornMeetsConditions(settings, equipment) && findReplacementEquipment(settings, equipment))) ||
+      null
     );
+  }
+
+  // 身上這件符不符合挑新裝備的條件（類型不看，換類型由持法決定）
+  function wornMeetsConditions(settings, worn) {
+    const plan = equipHeroPlan(settings, worn.equipped);
+    const part = plan && equipPartOf(worn.type);
+    if (part) return isAllowedForPart(settings, plan, part, worn);
+    return settings.equipRuleEnabled ? matchesEquipRule(settings, worn) : isAllowedEquipment(equipAllowedNames(settings), worn);
   }
 
   // 個別設定的部位勾了「一定要有附魔」：有填名稱就要有其中一個（可加 ≥數值），沒填就要有任何附魔
@@ -7421,7 +7430,7 @@
     const finish = onDone || (() => continueAfterItem(settings));
     const heroId = worn.equipped;
     const hero = state.heroStats.get(heroId);
-    const who = `[換裝] ${hero ? hero.name : heroId} 的${worn.type}「${worn.name}」(耐久 ${worn.dur}/${worn.fullDur})`;
+    const who = `[換裝] ${hero ? hero.name : heroId} 的${worn.type}「${worn.name}」(耐久 ${worn.dur}/${worn.fullDur}${worn.dur >= equipmentMinDurability(settings, heroId, worn) ? '，不符合換裝條件' : ''})`;
     let replacement = findReplacementEquipment(settings, worn);
     if (!replacement) {
       await refreshEquipments().catch(() => {});
