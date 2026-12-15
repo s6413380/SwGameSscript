@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         愛吉吉
 // @namespace    local.auto-clicker
-// @version      7.03
+// @version      7.05
 // @description  原地狩獵，可輔助移動到目標關卡（含子區域與地形切換）；可鍛造；體力與血條低時輔助用道具補給；統計戰鬥傷害、治療、控制、擊殺
 // @match        https://myteam.swordgale.online/*
 // @grant        none
@@ -681,7 +681,6 @@
     quickRecycleTiers: '',
     quickRecyclePotentials: '',
     quickRecycleNames: '',
-    quickRecycleMaxLevel: 1,
     drawHotkey: 'D',
     drawRecycleHotkey: 'R',
     drawHotkeyItem: '英雄券',
@@ -978,8 +977,7 @@
       saved.quickRecyclePotentials = pick('潛能').join(',');
       saved.quickRecycleNames = firstRule.split(/\s+/).filter((token) => token && !/^(潛能|稀有度|品質)/.test(token)).join('、');
     }
-    if (saved && saved.autoDrawRecycleMaxLevel && !saved.quickRecycleMaxLevel) saved.quickRecycleMaxLevel = saved.autoDrawRecycleMaxLevel;
-    if (saved) ['autoDrawItem', 'autoDrawCount', 'autoDrawRecycle', 'autoDrawMinSeconds', 'autoDrawMaxSeconds', 'autoDrawRecycleMaxLevel', 'quickRecycleRules'].forEach((key) => delete saved[key]);
+    if (saved) ['autoDrawItem', 'autoDrawCount', 'autoDrawRecycle', 'autoDrawMinSeconds', 'autoDrawMaxSeconds', 'autoDrawRecycleMaxLevel', 'quickRecycleRules', 'quickRecycleMaxLevel'].forEach((key) => delete saved[key]);
     // 舊版目標關卡是一段文字（例如「大草原 20」），拆成區域與第幾關
     if (saved && saved.stageTarget && !saved.stageTargetArea) {
       const match = String(saved.stageTarget).trim().match(/^(.*?)\s*(\d+)$/);
@@ -1979,8 +1977,6 @@
         <div class="row">抽卡快捷鍵<input data-field="drawHotkey" style="width:40px;flex:none">快速分解快捷鍵<input data-field="drawRecycleHotkey" style="width:40px;flex:none"></div>
         <div class="row">快捷鍵抽的道具<input data-field="drawHotkeyItem" placeholder="英雄券" style="flex:1;min-width:0"></div>
         <div class="hint">在遊戲物品頁按抽卡快捷鍵＝替你按那個道具的「使用」；上一張的「獲得英雄」視窗還開著時，先替你按「確定」關掉，再按一次才抽下一張。快速分解快捷鍵只在視窗開著、而且符合條件時有用。留空＝不用快捷鍵；在輸入框打字時不會觸發</div>
-        <div class="row"><button data-action="quick-recycle-all">一鍵分解英雄列表裡符合的</button>等級 ≤ ${numberInput('quickRecycleMaxLevel', 'min="1"')}</div>
-        <div class="hint">照同一組條件挑英雄列表，只挑閒置、不在隊伍、沒穿裝備、等級不超過上限的，列清單確認後才放生</div>
         <div data-role="quick-recycle-status" class="hint"></div>
       </fieldset>
       <div class="hint">在遊戲物品頁用英雄券這類道具抽卡時輔助記下抽到什麼。開了雲端同步會上傳，也能看大家（照雲端頁的署名分上傳者）的紀錄</div>
@@ -7096,7 +7092,7 @@
             wakeBossPartyFollower();
           }
           if (detail) {
-            recordSkillDexFromEvent(detail.report);
+            recordBattleFromEvent(detail.report);
             noticeTeamDurReports([detail.report]);
           }
         }
@@ -7113,16 +7109,15 @@
     }
   }
 
-  // 自己按的那場推播也會送一次，圖鑑用戰報號碼擋重複
-  function recordSkillDexFromEvent(report) {
-    if (!report || !Array.isArray(report.messages) || !readSettingsFromPanel().skillDexEnabled) return;
+  // 隊友按的那場只從推播收到，沒在狩獵的一方也要記；自己按的那場推播也會送一次，戰鬥統計、圖鑑都用戰報號碼擋重複
+  function recordBattleFromEvent(report) {
+    if (!report || !Array.isArray(report.messages)) return;
+    const settings = readSettingsFromPanel();
+    if (!settings.combatEnabled && !settings.skillDexEnabled) return;
     try {
-      if (recordSkillDex(report)) {
-        saveStatsLater(saveSkillDex);
-        renderSkillDexLater();
-      }
-    } catch {
-      // 認不出來不影響其他功能
+      recordBattleFromApi(report, settings);
+    } catch (error) {
+      console.error('[愛吉吉] 推播戰報統計失敗', error);
     }
   }
 
@@ -10920,10 +10915,19 @@
     }
   }
 
+  // 自己按的那場，POST 回應和組隊推播都會送一次，順序不一定，只看上一場擋不住
+  const combatReportIds = new Set();
+  const COMBAT_REPORT_ID_LIMIT = 200;
+
   function recordCombatFromApi(report, { lines, indented, sides }, splitOnce) {
     combatFromApi = true;
     const signature = `api:${report.id}`;
     if (signature === combatStats.lastSignature) return;
+    if (report.id != null) {
+      if (combatReportIds.has(report.id)) return;
+      combatReportIds.add(report.id);
+      if (combatReportIds.size > COMBAT_REPORT_ID_LIMIT) combatReportIds.delete(combatReportIds.values().next().value);
+    }
     combatStats.lastSignature = signature;
     let acted = null;
     try {
@@ -15303,8 +15307,6 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
       watchPlayer(Number(event.target.dataset.playerId || panel.querySelector('[data-role="player-id"]').value.trim()));
     } else if (action === 'player-unwatch') {
       unwatchPlayer(Number(event.target.dataset.playerId));
-    } else if (action === 'quick-recycle-all') {
-      recycleMatchingHeroes().catch((error) => quickRecycleStatus(`一鍵分解失敗：${error.message}`));
     } else if (action === 'draw-clear') {
       if (window.confirm('要清除這個帳號的抽卡紀錄嗎？清掉就找不回來')) {
         writeJsonStorage(DRAW_LOG_KEY, []);
@@ -18101,47 +18103,6 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
   // 「獲得英雄」視窗是 React 動態掛上去的，有出現就補上快速分解；只看物品頁，畫面一直動時合併成一次
   let drawDialogPending = null;
   new MutationObserver(scheduleDrawDialogCheck).observe(document.documentElement, { subtree: true, childList: true });
-
-  // 一鍵分解：照同一組條件挑英雄列表裡的卡。只挑閒置、不在隊伍、沒穿裝備、等級不超過上限的，免得分解到在用的
-  async function recycleMatchingHeroes() {
-    const settings = readSettingsFromPanel();
-    if (!quickRecycleReady(settings)) {
-      quickRecycleStatus('先勾快速分解的稀有度和潛能');
-      return;
-    }
-    const maxLevel = Math.max(1, Number(settings.quickRecycleMaxLevel) || 1);
-    quickRecycleStatus('讀取英雄列表…');
-    const heroes = (await requestGameApi(HEROES_API)).heroes || [];
-    const wearing = (hero) => ['equipments', 'equipped'].some((field) => Array.isArray(hero[field]) && hero[field].length);
-    const targets = heroes.filter(
-      (hero) => shouldRecycleCard(settings, hero) && Number(hero.actionState) === 0 && !hero.selected && !wearing(hero) && (Number(hero.lv) || 1) <= maxLevel
-    );
-    if (!targets.length) {
-      quickRecycleStatus(`沒有符合條件的英雄（只挑閒置、不在隊伍、沒穿裝備、Lv ${maxLevel} 以下）`);
-      return;
-    }
-    const list = targets.map((hero) => `${cardText(hero)} Lv${hero.lv || 1}`);
-    if (!window.confirm(`要分解（放生）這 ${targets.length} 隻嗎？無法復原\n\n${list.join('\n')}`)) {
-      quickRecycleStatus('已取消一鍵分解');
-      return;
-    }
-    let done = 0;
-    for (const [index, hero] of targets.entries()) {
-      try {
-        await requestGameApi(`${HEROES_API}/${hero.id}/recycle`, { method: 'POST' });
-        done++;
-        logItemUse(`［抽卡］一鍵分解 ${list[index]}`);
-        quickRecycleStatus(`一鍵分解：${done}/${targets.length}`);
-      } catch (error) {
-        quickRecycleStatus(`一鍵分解停在第 ${index + 1} 隻（${hero.name}）：${error.message}`);
-        break;
-      }
-      if (index < targets.length - 1) await wait(randomGap(1000, 3000));
-    }
-    refreshGameView([['heroes'], ['profile']]);
-    logItemUse(`［抽卡］一鍵分解完成：${done}/${targets.length} 隻`);
-    if (done === targets.length) quickRecycleStatus(`一鍵分解完成：${done} 隻`);
-  }
 
   function countBy(draws, key) {
     const counts = new Map();
