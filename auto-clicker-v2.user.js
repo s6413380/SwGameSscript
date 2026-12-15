@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         愛吉吉
 // @namespace    local.auto-clicker
-// @version      7.02
+// @version      7.03
 // @description  原地狩獵，可輔助移動到目標關卡（含子區域與地形切換）；可鍛造；體力與血條低時輔助用道具補給；統計戰鬥傷害、治療、控制、擊殺
 // @match        https://myteam.swordgale.online/*
 // @grant        none
@@ -1574,14 +1574,14 @@
       <div class="hint">圈數填 0＝一直刷，不會自己停，要停就取消勾選來回刷王。刷完要去的地方不設定＝留在頂層原地狩獵</div>
       <label class="row"><input data-field="bossLoopParty" type="checkbox" style="flex:none;width:auto"> <b>兩人一起刷</b>（兩邊都要裝插件、填一樣的設定）</label>
       <div class="row">隊友暱稱<input data-field="bossLoopMate" placeholder="對方的暱稱" style="flex:1;min-width:0"></div>
-      <div class="row">誰帶隊 <select data-field="bossLoopRole" style="width:150px;flex:none;padding:2px;color:#fff;background:#2a2a30;border:1px solid #44444c;border-radius:5px"><option value="auto">輔助決定</option><option value="lead">我帶隊</option><option value="follow">對方帶隊</option></select></div>
+      <div class="row">誰帶隊 <select data-field="bossLoopRole" style="width:150px;flex:none;padding:2px;color:#fff;background:#2a2a30;border:1px solid #44444c;border-radius:5px"><option value="auto">輔助決定</option><option value="lead">我帶隊</option><option value="follow">對方帶隊</option><option value="both">兩邊都帶（先按先贏）</option></select></div>
       <div class="row">王在第 ${numberInput('bossLoopBossStage', 'min="0"')} 層，打王前多等 ${numberInput('bossLoopBossWaitSeconds', 'min="0"')} 秒</div>
       <div class="hint">填「站在哪一層按前行會打到王」：王在 65 層、打贏到 66 層，這裡填 65、上面的頂層填 66。帶隊的那邊到了王那層，冷卻結束後再多等這幾秒才打，讓對方換好武器、補好血（認真模式也會等；0＝不等）。兩人一起刷時換裝的動作也會加快</div>
       <div class="row">在第 ${numberInput('bossLoopCheckStage', 'min="0"')} 層檢查負面狀態（0＝不檢查）</div>
       <div class="row">檢查角色<input data-field="bossLoopCheckHeroes" placeholder="角色名稱，用、分開（自己或隊友的都可以）" style="flex:1;min-width:0"></div>
       <div class="row">不能有<input data-field="bossLoopCheckStatuses" placeholder="失明" style="flex:1;min-width:0"></div>
       <div class="hint">不用雲端：兩邊各自看遊戲的隊友資料。王在 65 層、打完到 66 層就把上面的頂層填 66。到頂層後兩邊各自直接回第 1 層，等對方到了、角色補好才出發；起點固定第 1 層，「頂層再打幾場」「怎麼回起點」不作用。途中沒有走在一起，就各自回第 1 層重新會合</div>
-      <div class="hint">只有帶隊的那邊會按前行，另一邊只補給、換裝、跟著走。「輔助決定」＝檢查角色是誰的就由誰帶隊（自己的狀態看得最準），兩邊都有或都沒有就由帳號編號小的帶。兩邊的檢查角色要填一樣；自己選的話，一邊選「我帶隊」、另一邊選「對方帶隊」</div>
+      <div class="hint">只有帶隊的那邊會按前行，另一邊只補給、換裝、跟著走。「輔助決定」＝檢查角色是誰的就由誰帶隊（自己的狀態看得最準），兩邊都有或都沒有就由帳號編號小的帶。兩邊的檢查角色要填一樣；自己選的話，一邊選「我帶隊」、另一邊選「對方帶隊」。「兩邊都帶」要兩邊都選：誰先按就算誰的，慢的那邊會收到冷卻中，重讀位置再接著走；一邊在休息、換裝時另一邊照樣會帶</div>
       <div class="hint">檢查的角色有「不能有」的狀態時，會在那層原地狩獵到消失才往上；沒列的角色有也不管。兩人一起刷時，「不能有」的狀態不會觸發異常提醒和暫停</div>
       <div data-role="boss-loop-status" class="hint"></div>
       <div class="row"><span class="hint" style="flex:1">要從第 1 圈重新算可以清掉進度</span><button data-action="boss-loop-reset">清除刷王進度</button></div>
@@ -14535,10 +14535,11 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
   // 同地點組隊時狩獵和岔路會一起走，所以只能有一邊按：兩邊都按的話，位置還沒更新的那邊會多按一次前行，直接衝過檢查層。
   // 直接移動（回第 1 層）不會一起走，兩邊各自回去，在第 1 層等到同行才出發
   const BOSS_PARTY_FRESH_MILLISECONDS = 5000;
+  const BOSS_PARTY_PRESS_FRESH_MILLISECONDS = 1500;
   const BOSS_PARTY_APART_MILLISECONDS = 20000;
   const BOSS_PARTY_AWAY_MILLISECONDS = 60000;
   // report：最近一場戰報裡隊友角色的狀態；signature：有沒有進展，狀態列寫等了多久用
-  const bossParty = { at: 0, data: null, readingRunId: null, leading: false, apartSince: 0, since: 0, signature: '', report: null, holding: '', blindAlerted: false, stepAt: 0, waitTimer: null };
+  const bossParty = { at: 0, data: null, readingRunId: null, leading: false, apartSince: 0, since: 0, signature: '', report: null, holding: '', blindAlerted: false, stepAt: 0, waitTimer: null, ownPlace: '' };
 
   // 目標被避難、換點改走的期間（away）照那邊的走，不管隊友
   function bossPartyOn(settings) {
@@ -14575,6 +14576,7 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     const report = data.report;
     const ownId = dashboard.profile && String(dashboard.profile.id);
     if (!report || !Array.isArray(report.a) || !data.huntInfo) return;
+    bossParty.ownPlace = [data.huntInfo.huntZone, Number(data.huntInfo.huntStage) || 0, data.huntInfo.huntAvailableAt].join('|');
     bossParty.report = {
       stage: Number(data.huntInfo.huntStage) || 0,
       inPlace: !/[?&]type=/.test(String(url)),
@@ -14607,6 +14609,7 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
   }
 
   function bossPartyLeads(settings, data) {
+    if (settings.bossLoopRole === 'both') return true;
     if (settings.bossLoopRole !== 'auto') return settings.bossLoopRole === 'lead';
     const mine = bossPartyWatched(settings, huntTeam()).length > 0;
     const theirs = bossPartyWatched(settings, data.heroes).length > 0;
@@ -14704,7 +14707,9 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     // 回第 1 層各走各的
     if (run.phase === 'down') return false;
     if (bossParty.leading && state.huntInfo && waitForHuntCooldown(settings, null)) return true;
-    if (!state.huntInfo || Date.now() - bossParty.at > BOSS_PARTY_FRESH_MILLISECONDS) {
+    // 會按的那邊要用剛讀的位置：換裝、補給做完時手上的位置可能已經被對方帶走了
+    const fresh = bossParty.leading ? BOSS_PARTY_PRESS_FRESH_MILLISECONDS : BOSS_PARTY_FRESH_MILLISECONDS;
+    if (!state.huntInfo || Date.now() - bossParty.at > fresh) {
       if (bossParty.readingRunId !== state.runId) readBossParty(settings);
       return true;
     }
@@ -14714,8 +14719,9 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     const signature = [info.huntZone, stage, info.huntAvailableAt, data.huntAvailableAt, data.huntTogether].join('|');
     if (signature !== bossParty.signature) {
       Object.assign(bossParty, { signature, since: Date.now() });
-      // 對方按的那場這邊不一定收得到推播，耐久要重讀才知道武器壞了沒
-      if (!bossParty.leading && settings.equipApiEnabled && Date.now() - state.equipmentsAt > 3000) {
+      // 對方按的那場這邊不一定收得到推播，耐久要重讀才知道武器壞了沒；自己按的那場回應裡已經有耐久
+      const ownHunt = [info.huntZone, stage, info.huntAvailableAt].join('|') === bossParty.ownPlace;
+      if (!ownHunt && settings.equipApiEnabled && Date.now() - state.equipmentsAt > 3000) {
         state.equipmentsAt = 0;
         state.timerId = planTick(() => tick(settings), 0);
         return true;
