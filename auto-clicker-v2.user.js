@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         愛吉吉
 // @namespace    local.auto-clicker
-// @version      7.08
+// @version      7.09
 // @description  原地狩獵，可輔助移動到目標關卡（含子區域與地形切換）；可鍛造；體力與血條低時輔助用道具補給；統計戰鬥傷害、治療、控制、擊殺
 // @match        https://myteam.swordgale.online/*
 // @grant        none
@@ -1786,6 +1786,8 @@
       <div class="row">角色<select data-name-test="heroId" style="flex:1;min-width:0;padding:3px;color:#fff;background:#2a2a30;border:1px solid #44444c;border-radius:5px"></select></div>
       <div class="row">裝備<select data-name-test="type" style="flex:1;min-width:0;padding:3px;color:#fff;background:#2a2a30;border:1px solid #44444c;border-radius:5px"></select>每個名稱做<input data-name-test="repeat" type="number" min="1" max="5" style="flex:none;width:48px">件</div>
       <div class="row">配方<input data-name-test="recipe" placeholder="例：鐵礦×2、木頭×1" style="flex:1;min-width:0"><button data-action="name-test-recipe-from-page" title="把「配方」頁現在的類型和配方帶進來">用配方頁的</button></div>
+      <div class="row">測名清單<span style="flex:1"></span><button data-action="name-test-target-add" title="把上面選的角色、裝備、配方加進清單。清單有東西時「開始測名」輪流測清單裡每一組，不同角色可以同時開爐">＋加入清單</button></div>
+      <div data-role="name-test-targets"></div>
       <div class="row">候選名稱<span style="flex:1"></span><button data-action="name-test-random" title="隨機產生中文名稱加到下面（不會跟已經有的、今天測過的重複）">亂取</button><input data-role="name-test-random-count" type="number" min="1" max="50" value="10" style="flex:none;width:48px">個<button data-action="name-test-clear-names" title="清空候選名稱">清空</button></div>
       <textarea data-name-test="names" rows="4" placeholder="候選名稱，一行一個（或用、隔開）" style="width:100%;box-sizing:border-box;color:#fff;background:#2a2a30;border:1px solid #44444c;border-radius:5px"></textarea>
       <div class="row">加測名表今天這種裝備前<input data-name-test="referenceCount" type="number" min="0" max="5" style="flex:none;width:40px">名當標準（0＝不加）</div>
@@ -1799,7 +1801,7 @@
       <input data-name-test="randomKeywords" placeholder="關鍵字（選填）：每個名稱至少含一個，其他字照上面的系列補，例：鐵壁、守護" title="空白或、隔開；有時兩個關鍵字一起用，前後隨機加 0～2 段系列字詞" style="width:100%;box-sizing:border-box">
       <input data-name-test="randomPool" placeholder="自己填字詞（選「自己填字詞」才用）：用空白或、隔開，例：鋼、鐵壁、守護、堅" style="width:100%;box-sizing:border-box">
       <div class="row">每天亂取<input data-name-test="dailyRandom" type="number" min="0" max="50" style="flex:none;width:48px">個新名稱來測（0＝用下面的清單）</div>
-      <div class="row"><button data-action="name-test-start" style="font-weight:bold">開始測名</button><button data-action="name-test-stop">停止</button><button data-action="name-test-refresh">讀取裝備並更新結果</button><button data-action="name-test-export" title="把這個角色、裝備、配方做過的每一件（含原始數值和名稱編碼）複製成文字">複製分析資料</button></div>
+      <div class="row"><button data-action="name-test-start" style="font-weight:bold">開始測名</button><button data-action="name-test-stop">停止</button><button data-action="name-test-refresh">讀取裝備並更新結果</button><button data-action="name-test-export" title="把這個角色、裝備、配方做過的每一件（含原始數值和名稱編碼）複製成文字">複製分析資料</button><button data-action="name-test-xlsx" title="下載 Excel 檔：總覽（每組的名次和 %）＋每組一張做過的每一件">匯出 Excel</button></div>
       <textarea data-role="name-test-export" rows="4" readonly style="display:none;width:100%;box-sizing:border-box;color:#fff;background:#2a2a30;border:1px solid #44444c;border-radius:5px"></textarea>
       <div data-role="name-test-status" class="hint"></div>
       <div data-role="name-test-sort"></div>
@@ -3615,7 +3617,14 @@
   // 吃藥、換裝這些非同步流程做到一半時不會走到這裡，重新整理不會把它們切斷
   // 重新整理後要接著跑哪些：打怪、鍛造（API 鍛造跟打怪可以同時）
   function resumeModes() {
-    return [state.running && !state.forgeMode ? 'hunt' : '', (state.running && state.forgeMode) || forgeRunner.running ? 'forge' : '', miningRunner.running ? 'mine' : '', practiceRunner.running ? 'practice' : '']
+    return [
+      state.running && !state.forgeMode ? 'hunt' : '',
+      (state.running && state.forgeMode) || forgeRunner.running ? 'forge' : '',
+      miningRunner.running ? 'mine' : '',
+      practiceRunner.running ? 'practice' : '',
+      nameTestRunner.running ? 'nameTest' : '',
+      alloyTestRunner.running ? 'alloyTest' : '',
+    ]
       .filter(Boolean)
       .join(',');
   }
@@ -3789,6 +3798,7 @@
     if (!autoUpdate.pendingVersion || forgeRunner.captchaWaiting) return false;
     // 換裝脫下了還沒穿上，這時重整會讓角色空手；等穿好，下一步（scheduleNext）會再來重整
     if (emptiedEquipSlots.size) return false;
+    if (nameTestRunner.ticking || alloyTestRunner.ticking) return false;
     if (!state.running && (state.verifyResumeMode !== null || dashboard.alert)) return false;
     // 自動鍛造照跑不影響：舊版繼續鍛造，等人閒下來再更新（重整後會自動接著鍛造）
     if (!state.running && manualPlayActive()) return false;
@@ -8715,9 +8725,11 @@
     if (modes.includes('forge')) start(true);
     if (modes.includes('mine')) startMiningRunner();
     if (modes.includes('practice')) startPracticeRunner();
+    if (modes.includes('nameTest')) startNameTest(false);
+    if (modes.includes('alloyTest')) startAlloyTest(false);
   }
 
-  const modesText = (modes) => modes.map((mode) => ({ hunt: '打怪', forge: '鍛造', mine: '挖礦', practice: '修練' })[mode] || mode).join('、');
+  const modesText = (modes) => modes.map((mode) => ({ hunt: '打怪', forge: '鍛造', mine: '挖礦', practice: '修練', nameTest: '測名', alloyTest: '合金測試' })[mode] || mode).join('、');
 
   function accountNameOfToken(token) {
     const account = matchAccount(loadAccounts(), token);
@@ -8739,6 +8751,8 @@
     stopForgeRunner(message);
     stopMiningRunner(message);
     stopPracticeRunner(message);
+    if (nameTestRunner.running) stopNameTest(message);
+    if (alloyTestRunner.running) stopAlloyTest(message);
     accountGuard.paused = true;
     accountGuard.name = name;
     gameToken = '';
@@ -15554,6 +15568,14 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
       stopNameTest();
     } else if (action === 'name-test-export') {
       copyNameTestAnalysis();
+    } else if (action === 'name-test-xlsx') {
+      downloadNameTestWorkbook();
+    } else if (action === 'name-test-target-add') {
+      addNameTestTarget();
+    } else if (action === 'name-test-target-remove') {
+      removeNameTestTarget(Number(event.target.dataset.index));
+    } else if (action === 'name-test-target-view') {
+      viewNameTestTarget(Number(event.target.dataset.index));
     } else if (action === 'name-test-refresh') {
       refreshNameTest();
     } else if (action === 'name-test-use') {
@@ -21483,6 +21505,189 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     ].join('\n');
   }
 
+  // 同角色、同裝備、同配方做過的每一件，照時間排
+  function nameTestRecipeItems(config) {
+    const key = recipeKeyOf(parseRecipeLoosely(config.recipe));
+    if (!config.heroId || !config.type || !key) return [];
+    return [...forgedRecords().values()]
+      .filter((item) => Number(item.heroId) === Number(config.heroId) && item.type === config.type && Array.isArray(item.materials) && recipeKeyOf(item.materials) === key)
+      .sort((first, second) => String(first.craftedTime || '').localeCompare(String(second.craftedTime || '')));
+  }
+
+  // 總覽一張（每組的名次和 %），每組再一張做過的每一件（原始值、普通品質值）
+  function nameTestWorkbook(config) {
+    const settings = readSettingsFromPanel();
+    const multipliers = qualityMultipliers();
+    const percent = (value) => Math.round(value * 1000) / 10;
+    const round = (value) => Math.round(value * 100) / 100;
+    const summary = [['角色', '裝備', '配方', '名次', '名稱', '件數', '用途', '攻%', '防%', '智%', '幸%', '重%', '耐%', '六圍%', '分數%', '測名表六圍%']];
+    const sheets = [];
+    nameTestTargets(config).forEach((target) => {
+      const targeted = { ...config, ...target, heroId: nameTestTargetHeroId(config, target) };
+      const heroName = nameTestHeroName(targeted.heroId);
+      const recipeKey = recipeKeyOf(parseRecipeLoosely(targeted.recipe));
+      const results = nameTestResults(targeted);
+      rankTestedNames(targeted, settings, results).forEach((entry, index) => {
+        summary.push([heroName, targeted.type, recipeKey, index + 1, entry.name, entry.n, entry.usage.label || '', ...entry.w.map(percent), percent(entry.six), percent(entry.score), entry.sheetW ? percent(entry.sheetW.reduce((sum, value) => sum + value, 0) / entry.sheetW.length) : '']);
+      });
+      const items = nameTestRecipeItems(targeted);
+      if (!items.length) return;
+      sheets.push({
+        name: `${heroName} ${targeted.type}`,
+        rows: [
+          ['配方', recipeKey],
+          ['日期', '名稱', '品質', '攻', '防', '智', '幸', '重', '耐', '普攻', '普防', '普智', '普幸', '普重', '普耐'],
+          ...items.map((item) => {
+            const base = baseStats(item, multipliers);
+            return [localDayKey(item.craftedTime), String(item.name || '').trim(), item.quality || '', ...NAME_WEIGHT_FIELDS.map((field) => Number(item[field]) || 0), ...NAME_WEIGHT_FIELDS.map((field) => round(base[field]))];
+          }),
+        ],
+      });
+    });
+    return summary.length > 1 || sheets.length ? [{ name: '總覽', rows: summary }, ...sheets] : null;
+  }
+
+  async function downloadNameTestWorkbook() {
+    try {
+      await refreshNameTestEquipments();
+    } catch (error) {
+      setStatus(`讀裝備清單失敗（${error.message}），用已經有的紀錄匯出`);
+    }
+    const sheets = nameTestWorkbook(loadNameTest());
+    if (!sheets) return setStatus('沒有資料：清單（或上面選的那組）還沒做過東西');
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(xlsxBlob(sheets));
+    link.download = `愛吉吉測名_${localDayKey(Date.now())}.xlsx`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(link.href), 60000);
+    setStatus(`已下載 Excel：總覽＋${sheets.length - 1} 組明細`);
+  }
+
+  // ---- 最小的 .xlsx 產生器：不壓縮的 zip ＋ 文字直接寫在格子裡（不用共用字串表、樣式表），Excel、Google 試算表都能開 ----
+  const CRC_TABLE = (() => {
+    const table = new Uint32Array(256);
+    for (let index = 0; index < 256; index++) {
+      let value = index;
+      for (let bit = 0; bit < 8; bit++) value = value & 1 ? 0xedb88320 ^ (value >>> 1) : value >>> 1;
+      table[index] = value >>> 0;
+    }
+    return table;
+  })();
+
+  function crc32(bytes) {
+    let crc = 0xffffffff;
+    for (const byte of bytes) crc = CRC_TABLE[(crc ^ byte) & 0xff] ^ (crc >>> 8);
+    return (crc ^ 0xffffffff) >>> 0;
+  }
+
+  function zipStore(files) {
+    const encoder = new TextEncoder();
+    const parts = [];
+    const central = [];
+    let offset = 0;
+    files.forEach(({ path, content }) => {
+      const name = encoder.encode(path);
+      const data = encoder.encode(content);
+      const crc = crc32(data);
+      const local = new DataView(new ArrayBuffer(30));
+      local.setUint32(0, 0x04034b50, true);
+      local.setUint16(4, 20, true);
+      local.setUint16(6, 0x0800, true);
+      local.setUint32(14, crc, true);
+      local.setUint32(18, data.length, true);
+      local.setUint32(22, data.length, true);
+      local.setUint16(26, name.length, true);
+      parts.push(local.buffer, name, data);
+      const entry = new DataView(new ArrayBuffer(46));
+      entry.setUint32(0, 0x02014b50, true);
+      entry.setUint16(4, 20, true);
+      entry.setUint16(6, 20, true);
+      entry.setUint16(8, 0x0800, true);
+      entry.setUint32(16, crc, true);
+      entry.setUint32(20, data.length, true);
+      entry.setUint32(24, data.length, true);
+      entry.setUint16(28, name.length, true);
+      entry.setUint32(42, offset, true);
+      central.push(entry.buffer, name);
+      offset += 30 + name.length + data.length;
+    });
+    const centralSize = central.reduce((sum, part) => sum + part.byteLength, 0);
+    const end = new DataView(new ArrayBuffer(22));
+    end.setUint32(0, 0x06054b50, true);
+    end.setUint16(8, files.length, true);
+    end.setUint16(10, files.length, true);
+    end.setUint32(12, centralSize, true);
+    end.setUint32(16, offset, true);
+    return new Blob([...parts, ...central, end.buffer], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+  }
+
+  function xmlEscape(value) {
+    return String(value).replace(/[&<>"]/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[char]).replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, '');
+  }
+
+  function columnName(index) {
+    let name = '';
+    for (let rest = index + 1; rest > 0; rest = Math.floor((rest - 1) / 26)) name = String.fromCharCode(65 + ((rest - 1) % 26)) + name;
+    return name;
+  }
+
+  function sheetXml(rows) {
+    const body = rows
+      .map((row, rowIndex) => `<row r="${rowIndex + 1}">${row
+        .map((value, columnIndex) => {
+          const ref = `${columnName(columnIndex)}${rowIndex + 1}`;
+          if (value === '' || value === null || value === undefined) return '';
+          return typeof value === 'number' && Number.isFinite(value) ? `<c r="${ref}"><v>${value}</v></c>` : `<c r="${ref}" t="inlineStr"><is><t xml:space="preserve">${xmlEscape(value)}</t></is></c>`;
+        })
+        .join('')}</row>`)
+      .join('');
+    return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>${body}</sheetData></worksheet>`;
+  }
+
+  // 工作表名稱：最多 31 字、不能有 \ / ? * [ ] :、不能重複
+  function sheetNames(sheets) {
+    const used = new Set();
+    return sheets.map(({ name }) => {
+      const clean = String(name).replace(/[\\/?*[\]:]/g, ' ').trim().slice(0, 31) || '工作表';
+      let unique = clean;
+      for (let count = 2; used.has(unique); count++) unique = `${clean.slice(0, 31 - String(count).length - 1)} ${count}`;
+      used.add(unique);
+      return unique;
+    });
+  }
+
+  function xlsxBlob(sheets) {
+    const names = sheetNames(sheets);
+    const files = [
+      {
+        path: '[Content_Types].xml',
+        content: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>${sheets
+          .map((_, index) => `<Override PartName="/xl/worksheets/sheet${index + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`)
+          .join('')}</Types>`,
+      },
+      {
+        path: '_rels/.rels',
+        content: '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>',
+      },
+      {
+        path: 'xl/workbook.xml',
+        content: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets>${names
+          .map((name, index) => `<sheet name="${xmlEscape(name)}" sheetId="${index + 1}" r:id="rId${index + 1}"/>`)
+          .join('')}</sheets></workbook>`,
+      },
+      {
+        path: 'xl/_rels/workbook.xml.rels',
+        content: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${sheets
+          .map((_, index) => `<Relationship Id="rId${index + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${index + 1}.xml"/>`)
+          .join('')}</Relationships>`,
+      },
+      ...sheets.map((sheet, index) => ({ path: `xl/worksheets/sheet${index + 1}.xml`, content: sheetXml(sheet.rows) })),
+    ];
+    return zipStore(files);
+  }
+
   async function copyNameTestAnalysis() {
     const text = nameTestAnalysisText(readNameTestForm());
     const box = panel.querySelector('[data-role="name-test-export"]');
@@ -21503,15 +21708,89 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     }
   }
 
-  // 這次測名要測哪些種類：每天自動測名是佇列裡的每種裝備（各用自己的配方），手動按開始就是畫面上選的那種
+  // 這次測名要測哪些：每天自動測名是佇列裡的每種裝備（各用自己的配方，角色是測名頁選的）；
+  // 手動按開始：測名清單有東西就測清單裡每一組（每組有自己的角色），沒有就測畫面上選的那一組
   function nameTestTargets(config) {
     const daily = config.dailyRun && config.targetsDay === localDayKey(Date.now()) && (config.targets || []).length;
-    return daily ? config.targets : [{ type: config.type, recipe: config.recipe }];
+    if (daily) return config.targets;
+    const listed = (config.manualTargets || []).filter((target) => target && Number(target.heroId) && target.type);
+    return listed.length ? listed : [{ heroId: Number(config.heroId), type: config.type, recipe: config.recipe }];
   }
 
-  function nameTestTargetFor(config, type) {
-    const target = nameTestTargets(config).find((entry) => entry.type === type);
+  function nameTestTargetHeroId(config, target) {
+    return Number(target.heroId || config.heroId) || 0;
+  }
+
+  function nameTestHeroIds(config) {
+    return [...new Set(nameTestTargets(config).map((target) => nameTestTargetHeroId(config, target)).filter(Boolean))];
+  }
+
+  // 同種類有好幾組（不同角色）時先找同一個角色的
+  function nameTestTargetFor(config, type, heroId = config.heroId) {
+    const targets = nameTestTargets(config).filter((entry) => entry.type === type);
+    const target = targets.find((entry) => nameTestTargetHeroId(config, entry) === Number(heroId)) || targets[0];
     return target ? { ...config, ...target } : null;
+  }
+
+  function nameTestHeroName(heroId) {
+    const hero = forgeHeroes.find((entry) => entry.id === Number(heroId));
+    return hero ? hero.name : `角色 ${heroId}`;
+  }
+
+  // 「盔甲」；不同角色一起測時「小明 盔甲」
+  function nameTestTargetLabel(config, target) {
+    return nameTestHeroIds(config).length > 1 ? `${nameTestHeroName(nameTestTargetHeroId(config, target))} ${target.type}` : target.type;
+  }
+
+  function addNameTestTarget() {
+    const config = readNameTestForm();
+    if (!Number(config.heroId)) return nameTestLog('先選角色');
+    if (!parseRecipeLoosely(config.recipe).length) return nameTestLog('先填配方');
+    const target = { heroId: Number(config.heroId), type: config.type, recipe: config.recipe };
+    const list = config.manualTargets || [];
+    if (list.some((entry) => nameTestConditionKey(entry) === nameTestConditionKey(target))) return nameTestLog('清單裡已經有這一組');
+    config.manualTargets = [...list, target];
+    saveNameTest(config);
+    renderNameTest();
+    nameTestLog(`加入清單：${nameTestHeroName(target.heroId)} ${target.type}`);
+  }
+
+  function removeNameTestTarget(index) {
+    const config = readNameTestForm();
+    config.manualTargets = (config.manualTargets || []).filter((_, position) => position !== index);
+    saveNameTest(config);
+    renderNameTest();
+  }
+
+  // 「看」：把那一組放回上面的欄位，結果表就顯示那一組
+  function viewNameTestTarget(index) {
+    const config = readNameTestForm();
+    const target = (config.manualTargets || [])[index];
+    if (!target) return;
+    Object.assign(config, { heroId: Number(target.heroId), type: target.type, recipe: target.recipe });
+    saveNameTest(config);
+    renderNameTest();
+  }
+
+  function renderNameTestTargets(config) {
+    const box = panel.querySelector('[data-role="name-test-targets"]');
+    if (!box) return;
+    const list = config.manualTargets || [];
+    if (!list.length) {
+      box.innerHTML = '<div class="hint">清單空的＝只測上面選的這一組</div>';
+      return;
+    }
+    const repeat = nameTestRepeat(config);
+    box.innerHTML = list
+      .map((target, index) => {
+        const targeted = { ...config, ...target };
+        const started = nameTestStartedToday(targeted);
+        const queue = nameTestQueue(targeted);
+        const done = queue.reduce((count, name) => count + Math.min(started[name] || 0, repeat), 0);
+        const viewing = Number(config.heroId) === Number(target.heroId) && config.type === target.type && recipeKeyOf(parseRecipeLoosely(config.recipe)) === recipeKeyOf(parseRecipeLoosely(target.recipe));
+        return `<div class="row" style="${viewing ? 'background:#1f2937;border-radius:5px' : ''}"><span style="flex:1;min-width:0;white-space:normal">${escapeHtml(nameTestHeroName(target.heroId))}・${escapeHtml(target.type)}・${escapeHtml(recipeKeyOf(parseRecipeLoosely(target.recipe)))}<span style="color:#888">（今天 ${done}/${queue.length * repeat} 爐）</span></span><button data-action="name-test-target-view" data-index="${index}" title="結果表改看這一組" style="flex:none">看</button><button data-action="name-test-target-remove" data-index="${index}" title="從清單移除" style="flex:none">×</button></div>`;
+      })
+      .join('');
   }
 
   // 勾了「自動換名稱改用自測結果」：這種裝備今天自測的排名；沒測這種回傳空的
@@ -21558,8 +21837,9 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
   }
 
   // 下一爐測什麼：照種類順序，每種的名稱都測完才換下一種；每天自動測名時測名表已經補上的種類跳過
-  function nextTestJob(config, settings) {
+  function nextTestJob(config, settings, heroId = 0) {
     for (const target of nameTestTargets(config)) {
+      if (heroId && nameTestTargetHeroId(config, target) !== heroId) continue;
       if (config.dailyRun && sheetCoversType(settings, target.type)) continue;
       const name = nextTestName({ ...config, ...target });
       if (name) return { target, name };
@@ -21652,6 +21932,8 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
       config.targetsDay = today;
       saveNameTest(config);
       startNameTest(false);
+    } else if (config.dailyRun && !nameTestRunner.running && !nameTestRunner.everStarted && nextTestJob(config, readSettingsFromPanel())) {
+      startNameTest(false);
     }
     if (nameTestRunner.running) return `自測名稱中（${nameTestProgressText(config)}），測完每種各套用自己的第一名`;
     return `自測名稱沒在跑：${nameTestRunner.status || '到「自測名稱」看原因'}`;
@@ -21683,7 +21965,7 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
         const names = nameTestQueue({ ...config, ...target });
         const started = nameTestStartedToday({ ...config, ...target });
         const covered = config.dailyRun && sheetCoversType(settings, target.type);
-        return `${target.type} ${names.filter((name) => started[name]).length}/${names.length}${covered ? '（測名表已有）' : ''}`;
+        return `${nameTestTargetLabel(config, target)} ${names.filter((name) => started[name]).length}/${names.length}${covered ? '（測名表已有）' : ''}`;
       })
       .join('・');
   }
@@ -21712,6 +21994,7 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
       else if (document.activeElement !== input) input.value = value ?? '';
     });
     renderNameTestStatus();
+    renderNameTestTargets(config);
     panel.querySelector('[data-role="name-test-sort"]').innerHTML = nameTestSortHtml(config);
     const box = panel.querySelector('[data-role="name-test-result"]');
     // 每天自動測名用的是佇列的配方，畫面上的種類是其中一種的話照那個配方看結果
@@ -21811,13 +22094,14 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     if (fromPanel) config.dailyRun = false;
     saveNameTest(config);
     if (nameTestRunner.running) return nameTestLog('已經在測了');
-    if (!config.heroId) return nameTestLog('先選測名的角色');
+    if (!nameTestHeroIds(config).length) return nameTestLog('先選測名的角色');
     if (!nameTestTargets(config).some((target) => parseRecipeLoosely(target.recipe).length)) return nameTestLog(config.dailyRun ? '佇列裡的裝備都沒有配方' : '先填配方');
     if (!nameTestTargets(config).some((target) => nameTestQueue({ ...config, ...target }).length)) return nameTestLog('先填候選名稱');
     if (!nextTestJob(config, readSettingsFromPanel())) {
       return nameTestLog(config.dailyRun ? '佇列裡每種裝備測名表都有到門檻的名稱，或今天都測過了' : '今天這些名稱都測過了，要再做就把「每個名稱做幾件」調大');
     }
     nameTestRunner.running = true;
+    nameTestRunner.everStarted = true;
     nameTestRunner.runId++;
     nameTestRunner.failures = 0;
     nameTestLog('開始測名');
@@ -21858,83 +22142,121 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
       if (cancelled()) return;
       forgeHeroes = heroes;
       forgeHeroesAt = Date.now();
-      let hero = heroes.find((candidate) => candidate.id === Number(config.heroId));
-      if (!hero) return stopNameTest('找不到測名的角色');
-      if (hero.actionState === 5) {
+      const heroIds = nameTestHeroIds(config);
+      const missing = heroIds.filter((heroId) => !heroes.some((candidate) => candidate.id === heroId));
+      if (missing.length === heroIds.length) return stopNameTest('找不到測名的角色');
+      // 先把做好的收回來（每個測名角色各收各的），讀一次裝備清單才對得上名稱和數值
+      let collected = false;
+      for (const heroId of heroIds) {
+        const hero = heroes.find((candidate) => candidate.id === heroId);
+        if (!hero || hero.actionState !== 5) continue;
         const doneAt = Date.parse(hero.actionCompleteTime);
-        if (!hero.canComplete && !(Number.isFinite(doneAt) && doneAt <= Date.now())) {
-          const delay = Math.min(Math.max((Number.isFinite(doneAt) ? doneAt : Date.now() + 60000) - Date.now(), 0) + randomGap(3000, 12000), 15 * 60000);
-          nameTestLog(`${hero.name} 鍛造中，${Math.round(delay / 1000)} 秒後再看`);
-          scheduleNameTest(delay);
-          return;
-        }
+        if (!hero.canComplete && !(Number.isFinite(doneAt) && doneAt <= Date.now())) continue;
         const completed = await requestGameApi(`${HEROES_API}/${hero.id}/completeForge`, { method: 'POST' });
         if (cancelled()) return;
         syncGameCompleteForge(completed, hero.id);
-        heroes = completed.heroes || heroes;
-        hero = heroes.find((candidate) => candidate.id === hero.id) || { ...hero, actionState: 0 };
-        // 做好的裝備要讀一次裝備清單才對得上名稱和數值
+        heroes = completed.heroes || heroes.map((candidate) => (candidate.id === hero.id ? { ...candidate, actionState: 0 } : candidate));
+        collected = true;
+      }
+      if (collected) {
         await refreshNameTestEquipments();
         if (cancelled()) return;
         if (activeTab === 'nameTest') renderNameTest();
       }
-      const job = nextTestJob(loadNameTest(), readSettingsFromPanel());
-      if (!job) {
-        stopNameTest(`今天的 ${nameTestQueue(config).length} 個名稱都測完了${nameTestTargets(config).length > 1 ? `（${nameTestProgressText(config)}）` : ''}`);
+      if (!nextTestJob(loadNameTest(), readSettingsFromPanel())) {
+        stopNameTest(`今天的名稱都測完了${nameTestTargets(config).length > 1 ? `（${nameTestProgressText(config)}）` : `（${nameTestQueue(config).length} 個）`}`);
         if (config.autoDaily && readJsonStorage(FORGE_NAME_DAY_KEY, '') !== localDayKey(Date.now())) applyBestTestedName();
         else showToast('測名：都測完了，到「鍛造 → 自測名稱」看結果');
-        return;
-      }
-      if (inHuntTeam(hero)) return stopNameTest(`${hero.name} 在狩獵隊伍裡，不能鍛造`);
-      if (hero.actionState) {
-        nameTestLog(`${hero.name} 在忙別的事，閒下來再開爐`);
-        scheduleNameTest(randomGap(60000, 90000));
         return;
       }
       const busyShops = new Set(heroes.filter((candidate) => candidate.actionState === 5).map((candidate) => Number(candidate.actionTarget)));
       const shopCount = await forgeShopCount();
       if (cancelled()) return;
-      const freeShop = Array.from({ length: shopCount }, (_, index) => index + 1).find((shop) => !busyShops.has(shop));
-      if (!freeShop) {
-        const delay = nextForgeDelay(heroes, [hero.id], false);
-        nameTestLog(`${shopCount} 間鍛造坊都有人在用，${Math.round(delay / 1000)} 秒後再看`);
-        scheduleNameTest(delay);
+      const notes = [];
+      let startedAny = false;
+      let waitingOnShop = false;
+      for (const heroId of heroIds) {
+        let hero = heroes.find((candidate) => candidate.id === heroId);
+        if (!hero) {
+          notes.push(`找不到角色 ${heroId}`);
+          continue;
+        }
+        const job = nextTestJob(loadNameTest(), readSettingsFromPanel(), heroId);
+        if (!job || hero.actionState === 5) continue;
+        if (inHuntTeam(hero)) {
+          notes.push(`${hero.name} 在狩獵隊伍裡，不能鍛造`);
+          continue;
+        }
+        if (hero.actionState) {
+          notes.push(`${hero.name} 在忙別的事`);
+          continue;
+        }
+        const freeShop = Array.from({ length: shopCount }, (_, index) => index + 1).find((shop) => !busyShops.has(shop));
+        if (!freeShop) {
+          waitingOnShop = true;
+          notes.push(`${shopCount} 間鍛造坊都有人在用`);
+          break;
+        }
+        // 一次開好幾爐時中間隔一下，不要同一瞬間連送
+        if (startedAny) {
+          await wait(randomGap(2000, 5000));
+          if (cancelled()) return;
+        }
+        const { name, target } = job;
+        hero = await topUpTestForgeStamina(hero, target.type, target.recipe, cancelled, nameTestLog);
+        if (cancelled()) return;
+        const { body, summary } = await buildForgeRequest({ type: target.type, recipe: target.recipe, name }, hero.id, freeShop);
+        if (cancelled()) return;
+        try {
+          await sendForge(body);
+        } catch (error) {
+          // 遊戲不收的名稱（「裝備名稱不合規定」）：記下來跳過，換下一個繼續測；之後亂取也不會再出現
+          if (error.status !== 400 || !/名稱/.test(error.message)) throw error;
+          const rejected = loadNameTest();
+          rejected.badNames = [...new Set([...(rejected.badNames || []), name])];
+          saveNameTest(rejected);
+          nameTestLog(`「${name}」遊戲說名稱不合規定，跳過`);
+          showToast(`測名：「${name}」遊戲說名稱不合規定，跳過換下一個`);
+          if (activeTab === 'nameTest') renderNameTest();
+          scheduleNameTest(randomGap(3000, 8000));
+          return;
+        }
+        busyShops.add(freeShop);
+        heroes = heroes.map((candidate) => (candidate.id === hero.id ? { ...candidate, actionState: 5, actionTarget: freeShop } : candidate));
+        startedAny = true;
+        const fresh = loadNameTest();
+        const targeted = { ...config, ...target };
+        const started = nameTestStartedToday(fresh.started ? { ...targeted, started: fresh.started } : targeted);
+        const day = localDayKey(Date.now());
+        fresh.started = { [day]: { ...((fresh.started || {})[day] || {}), [nameTestConditionKey(targeted)]: { ...started, [name]: (started[name] || 0) + 1 } } };
+        // 記下測過什麼，做出來的裝備在背包標 🧪 好刪；之後改了角色、配方也認得出舊的
+        const entry = nameTestLogKey(day, hero.id, target.type, recipeKeyOf(parseRecipeLoosely(target.recipe)), name);
+        const cutoff = localDayKey(Date.now() - NAME_TEST_LOG_DAYS * 86400000);
+        fresh.testLog = [...new Set([...(fresh.testLog || []).filter((key) => key.slice(0, 10) >= cutoff), entry])];
+        const testTimes = Object.fromEntries(Object.entries(fresh.testTimes || {}).filter(([key]) => key.slice(0, 10) >= cutoff));
+        fresh.testTimes = { ...testTimes, [entry]: [...(testTimes[entry] || []), Date.now()] };
+        saveNameTest(fresh);
+        nameTestRunner.failures = 0;
+        nameTestLog(`${hero.name} 在鍛造坊 ${freeShop} 開始做${nameTestTargets(config).length > 1 ? target.type : ''}「${name}」${summary}`);
+      }
+      if (startedAny) {
+        scheduleNameTest(randomGap(15000, 30000));
         return;
       }
-      const { name, target } = job;
-      hero = await topUpTestForgeStamina(hero, target.type, target.recipe, cancelled, nameTestLog);
-      if (cancelled()) return;
-      const { body, summary } = await buildForgeRequest({ type: target.type, recipe: target.recipe, name }, hero.id, freeShop);
-      if (cancelled()) return;
-      try {
-        await sendForge(body);
-      } catch (error) {
-        // 遊戲不收的名稱（「裝備名稱不合規定」）：記下來跳過，換下一個繼續測；之後亂取也不會再出現
-        if (error.status !== 400 || !/名稱/.test(error.message)) throw error;
-        const rejected = loadNameTest();
-        rejected.badNames = [...new Set([...(rejected.badNames || []), name])];
-        saveNameTest(rejected);
-        nameTestLog(`「${name}」遊戲說名稱不合規定，跳過`);
-        showToast(`測名：「${name}」遊戲說名稱不合規定，跳過換下一個`);
-        if (activeTab === 'nameTest') renderNameTest();
-        scheduleNameTest(randomGap(3000, 8000));
-        return;
-      }
-      const fresh = loadNameTest();
-      const targeted = { ...config, ...target };
-      const started = nameTestStartedToday(targeted);
-      const day = localDayKey(Date.now());
-      fresh.started = { [day]: { ...((fresh.started || {})[day] || {}), [nameTestConditionKey(targeted)]: { ...started, [name]: (started[name] || 0) + 1 } } };
-      // 記下測過什麼，做出來的裝備在背包標 🧪 好刪；之後改了角色、配方也認得出舊的
-      const entry = nameTestLogKey(localDayKey(Date.now()), hero.id, target.type, recipeKeyOf(parseRecipeLoosely(target.recipe)), name);
-      const cutoff = localDayKey(Date.now() - NAME_TEST_LOG_DAYS * 86400000);
-      fresh.testLog = [...new Set([...(fresh.testLog || []).filter((key) => key.slice(0, 10) >= cutoff), entry])];
-      const testTimes = Object.fromEntries(Object.entries(fresh.testTimes || {}).filter(([key]) => key.slice(0, 10) >= cutoff));
-      fresh.testTimes = { ...testTimes, [entry]: [...(testTimes[entry] || []), Date.now()] };
-      saveNameTest(fresh);
-      nameTestRunner.failures = 0;
-      nameTestLog(`${hero.name} 在鍛造坊 ${freeShop} 開始做${nameTestTargets(config).length > 1 ? target.type : ''}「${name}」${summary}`);
-      scheduleNameTest(randomGap(15000, 30000));
+      // 還有要測的角色全都卡在狩獵隊伍、找不到：等也不會好
+      const forging = heroIds.filter((heroId) => {
+        const hero = heroes.find((candidate) => candidate.id === heroId);
+        return hero && hero.actionState === 5;
+      });
+      const blocked = heroIds.filter((heroId) => {
+        const hero = heroes.find((candidate) => candidate.id === heroId);
+        return nextTestJob(loadNameTest(), readSettingsFromPanel(), heroId) && (!hero || inHuntTeam(hero));
+      });
+      const waiting = heroIds.filter((heroId) => nextTestJob(loadNameTest(), readSettingsFromPanel(), heroId));
+      if (!forging.length && waiting.length && blocked.length === waiting.length) return stopNameTest(notes.join('；') || '測名的角色不能鍛造');
+      const delay = forging.length || waitingOnShop ? nextForgeDelay(heroes, forging.length ? forging : heroIds, false) : randomGap(60000, 90000);
+      nameTestLog(`${notes.length ? `${notes.join('；')}，` : forging.length ? `${forging.map(nameTestHeroName).join('、')} 鍛造中，` : ''}${Math.round(delay / 1000)} 秒後再看`);
+      scheduleNameTest(delay);
     } catch (error) {
       if (cancelled()) return;
       if (error.captchaRequired) {
@@ -22007,7 +22329,7 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
   }
 
   function forgeTestingHeroIds() {
-    return [nameTestRunner.running ? Number(loadNameTest().heroId) : 0, alloyTestRunner.running ? Number(loadAlloyTest().heroId) : 0].filter(Boolean);
+    return [...(nameTestRunner.running ? nameTestHeroIds(loadNameTest()) : []), alloyTestRunner.running ? Number(loadAlloyTest().heroId) : 0].filter(Boolean);
   }
 
   // ---------- 合金測試 ----------
@@ -22487,15 +22809,16 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     }, delay);
   }
 
-  function startAlloyTest() {
-    const config = readAlloyTestForm();
+  // fromPanel：按按鈕才讀面板；重整後接著跑時面板可能還沒畫過，用存著的設定
+  function startAlloyTest(fromPanel = true) {
+    const config = fromPanel ? readAlloyTestForm() : loadAlloyTest();
     saveAlloyTest(config);
     if (alloyTestRunner.running) return alloyTestLog('已經在測了');
     if (!config.heroId) return alloyTestLog('先選角色');
     if (!String(config.name || '').trim()) return alloyTestLog('先填名稱（整個測試用同一個）');
     if (!alloyMaterialNames(config.bases).length) return alloyTestLog('先填底材');
     if (!alloyMaterialNames(config.additives).length) return alloyTestLog('先填添加材料');
-    if (nameTestRunner.running && Number(loadNameTest().heroId) === Number(config.heroId)) return alloyTestLog('這個角色正在測名，換一個角色或先停測名');
+    if (nameTestRunner.running && nameTestHeroIds(loadNameTest()).includes(Number(config.heroId))) return alloyTestLog('這個角色正在測名，換一個角色或先停測名');
     if (!nextAlloyJob(config)) return alloyTestLog('今天這些配方都做到件數了，要再做就把「每種做幾件」調大');
     alloyTestRunner.running = true;
     alloyTestRunner.runId++;
