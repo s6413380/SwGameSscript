@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         愛吉吉
 // @namespace    local.auto-clicker
-// @version      7.11
+// @version      7.12
 // @description  原地狩獵，可輔助移動到目標關卡（含子區域與地形切換）；可鍛造；體力與血條低時輔助用道具補給；統計戰鬥傷害、治療、控制、擊殺
 // @match        https://myteam.swordgale.online/*
 // @grant        none
@@ -14178,6 +14178,38 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     element.textContent = `刷王：第 ${run.laps + 1}${settings.bossLoopRounds > 0 ? `/${settings.bossLoopRounds}` : ''} 圈${settings.bossLoopRounds > 0 ? '' : '（一直刷）'}，${way}${topHunts}${away}`;
   }
 
+  // 到頂層要回去之前重讀一次位置：用同行卷這類道具傳送不會經過插件，手上的位置可能還是舊的頂層
+  const BOSS_LOOP_PLACE_FRESH_MILLISECONDS = 5000;
+  const bossLoopPlaceCheck = { at: 0, reading: false };
+
+  // 回傳 true＝位置是剛讀的；false＝正在重讀，讀完會自己排下一次 tick
+  function bossLoopPlaceFresh() {
+    if (Date.now() - bossLoopPlaceCheck.at < BOSS_LOOP_PLACE_FRESH_MILLISECONDS) return true;
+    if (bossLoopPlaceCheck.reading) return false;
+    bossLoopPlaceCheck.reading = true;
+    const runId = state.runId;
+    let delay = randomGap(5000, 10000);
+    requestGameApi(HUNT_INFO_API)
+      .then((data) => {
+        if (runId !== state.runId) return;
+        rememberApiPlace(withKnownTeammate(data));
+        bossLoopPlaceCheck.at = Date.now();
+        delay = randomGap(300, 800);
+      })
+      .catch((error) => {
+        if (runId !== state.runId) return;
+        if (error.captchaRequired) {
+          delay = null;
+          pauseForCaptcha(readSettingsFromPanel());
+        } else setStatus(`［刷王］讀不到現在的位置（${error.message}），等一下再確認`);
+      })
+      .finally(() => {
+        bossLoopPlaceCheck.reading = false;
+        if (runId === state.runId && delay !== null) state.timerId = planTick(() => tick(), delay);
+      });
+    return false;
+  }
+
   // 回傳 true＝改了目標，已排好下一次 tick（這一輪讀到的 settings 是改之前的）
   function bossLoopStep(settings) {
     const run = readJsonStorage(BOSS_LOOP_STATE_KEY, null);
@@ -14235,6 +14267,11 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     }
     if (run.phase === 'up' && (bossLoopHere(area.name) === top || (settings.bossLoopParty && bossLoopHere(area.name) > top))) {
       if (run.topDone < bossLoopTopHunts(settings)) return false;
+      // 重讀後不在頂層，下一次 tick 這個條件就不成立，照常往上走
+      if (!bossLoopPlaceFresh()) {
+        setStatus(`［刷王］看起來到 ${area.name} ${top} 層了，回去前重讀一次位置確認`);
+        return true;
+      }
       run.laps++;
       run.topDone = 0;
       if (settings.bossLoopRounds > 0 && run.laps >= settings.bossLoopRounds) {
