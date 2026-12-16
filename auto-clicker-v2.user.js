@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         愛吉吉
 // @namespace    local.auto-clicker
-// @version      7.13
+// @version      7.14
 // @description  原地狩獵，可輔助移動到目標關卡（含子區域與地形切換）；可鍛造；體力與血條低時輔助用道具補給；統計戰鬥傷害、治療、控制、擊殺
 // @match        https://myteam.swordgale.online/*
 // @grant        none
@@ -14771,6 +14771,28 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     }
   }
 
+  // 「回起點」途中先重讀位置和組隊：用同行卷傳送到隊友那層（例如 64 層）不經過插件，
+  // 手上的位置可能還是舊的、或還記著上一圈的「回起點」，照舊走就會馬上回城／回第 1 層。
+  // 已經跟隊友同行、又還沒到頂層，就不回去，接著往上。回傳 true＝已排好下一步
+  function bossPartyRejoin(settings, run, area) {
+    const back = bossLoopStart(settings, area);
+    if (bossLoopHere(back.area) === back.stage) return false;
+    if (!state.huntInfo || Date.now() - bossParty.at > BOSS_PARTY_FRESH_MILLISECONDS) {
+      if (bossParty.readingRunId !== state.runId) readBossParty(settings);
+      return true;
+    }
+    const top = Number(settings.bossLoopTop) || 0;
+    const here = bossLoopHere(area.name);
+    const data = bossParty.data || {};
+    if (!data.huntTogether || here <= back.stage || here >= top) return false;
+    const who = (data.teammate && data.teammate.nickname) || String(settings.bossLoopMate || '').trim() || '隊友';
+    bossLoopLog(`在 ${area.name} ${here} 層已經跟 ${who} 同行（例如用了同行卷），不回起點，接著往上走到 ${top} 層`);
+    writeBossLoopState({ ...run, phase: 'up', topDone: 0, target: { area: area.name, stage: top }, away: false });
+    setTrainTarget(area.name, top);
+    state.timerId = planTick(() => tick(), 0);
+    return true;
+  }
+
   // 回傳 true＝這一步不用再往下走（已排好下一步）；false＝照原本的移動規劃走
   function bossPartyStep(settings) {
     const run = bossPartyOn(settings) ? readJsonStorage(BOSS_LOOP_STATE_KEY, null) : null;
@@ -14783,8 +14805,8 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     if (Date.now() - bossParty.stepAt > BOSS_PARTY_AWAY_MILLISECONDS) bossParty.apartSince = 0;
     if (!bossParty.since || Date.now() - bossParty.stepAt > BOSS_PARTY_AWAY_MILLISECONDS) bossParty.since = Date.now();
     bossParty.stepAt = Date.now();
-    // 回第 1 層各走各的
-    if (run.phase === 'down') return false;
+    // 回第 1 層各走各的，但出發前先確認是不是已經在半路跟隊友同行了
+    if (run.phase === 'down') return bossPartyRejoin(settings, run, area);
     if (bossParty.leading && state.huntInfo && waitForHuntCooldown(settings, null)) return true;
     // 會按的那邊要用剛讀的位置：換裝、補給做完時手上的位置可能已經被對方帶走了
     const fresh = bossParty.leading ? BOSS_PARTY_PRESS_FRESH_MILLISECONDS : BOSS_PARTY_FRESH_MILLISECONDS;
