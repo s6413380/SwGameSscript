@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         愛吉吉
 // @namespace    local.auto-clicker
-// @version      7.10
+// @version      7.11
 // @description  原地狩獵，可輔助移動到目標關卡（含子區域與地形切換）；可鍛造；體力與血條低時輔助用道具補給；統計戰鬥傷害、治療、控制、擊殺
 // @match        https://myteam.swordgale.online/*
 // @grant        none
@@ -12450,6 +12450,7 @@
       state.apiMoving = false;
       forgetZoneUsers();
       rememberApiPlace(data && data.huntZone !== undefined ? data : data && data.huntInfo);
+      bossLoopNoteArrival(settings);
       const places = loadPlaces();
       setStatus(`API 完成移動，到了${state.huntInfo ? places.zones[state.huntInfo.huntZone] || state.huntInfo.zoneName || '' : ''}`);
       scheduleApiHunt(settings, state.huntInfo);
@@ -14250,12 +14251,27 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
       bossLoopLog(`第 ${run.laps} 圈到頂（${area.name} ${top} 層），回 ${back.area} ${back.stage} 層`);
       return retarget(back.area, back.stage, run);
     }
-    if (run.phase === 'down' && bossLoopHere(back.area) === back.stage) {
-      run.phase = 'up';
-      bossLoopLog(`回到 ${back.area} ${back.stage} 層，第 ${run.laps + 1} 圈往上走`);
-      return retarget(area.name, top, run);
+    if (bossLoopNoteArrival(settings)) {
+      state.timerId = planTick(() => tick(), 0);
+      return true;
     }
     return false;
+  }
+
+  // 一走回起點就換成往上，不等下一次 tick：兩人刷王時對方看到同行就會按前行，
+  // 這邊還記著「回起點」的話，被帶到第 2 層又會直接移動回第 1 層，兩人分開、反覆好幾次
+  function bossLoopNoteArrival(settings = readSettingsFromPanel()) {
+    const run = readJsonStorage(BOSS_LOOP_STATE_KEY, null);
+    if (!settings.bossLoopEnabled || !run || run.phase !== 'down' || run.away) return false;
+    const area = bossLoopArea(settings);
+    if (!area) return false;
+    const back = bossLoopStart(settings, area);
+    if (bossLoopHere(back.area) !== back.stage) return false;
+    const top = Number(settings.bossLoopTop) || 0;
+    bossLoopLog(`回到 ${back.area} ${back.stage} 層，第 ${run.laps + 1} 圈往上走`);
+    writeBossLoopState({ ...run, phase: 'up', target: { area: area.name, stage: top }, away: false });
+    setTrainTarget(area.name, top);
+    return true;
   }
 
   // 探索地圖：照刷王的方式只改移動目標，一張張地圖從頭往上走（沿路每層都打），
@@ -21157,6 +21173,8 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
 
   // 標準名換算另外存：測名執行中會把讀進來的設定整包存回去，放在設定裡會被蓋掉
   const NAME_TEST_CALIBRATION_KEY = 'aijijiNameTestCalibration';
+  // 7.11 重量改成「最輕 ÷ 重量」，之前記的換算作廢
+  const NAME_TEST_CALIBRATION_VERSION = 2;
 
   function nameTestHeroSkills(heroId) {
     const hero = forgeHeroes.find((entry) => entry.id === Number(heroId));
@@ -21173,7 +21191,7 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     const days = nameTestReuseDays(config);
     if (!days) return null;
     const calibration = (readJsonStorage(NAME_TEST_CALIBRATION_KEY, {}) || {})[nameTestConditionKey(config)];
-    if (!calibration) return null;
+    if (!calibration || calibration.version !== NAME_TEST_CALIBRATION_VERSION) return null;
     const age = (Date.parse(localDayKey(Date.now())) - Date.parse(calibration.day)) / 86400000;
     if (!(age >= 0 && age < days)) return null;
     const skills = nameTestHeroSkills(config.heroId);
@@ -21195,11 +21213,11 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     const all = readJsonStorage(NAME_TEST_CALIBRATION_KEY, {}) || {};
     const key = nameTestConditionKey(config);
     const previous = all[key];
-    const sameDay = previous && previous.day === calibration.day;
+    const sameDay = previous && previous.version === calibration.version && previous.day === calibration.day;
     const record = { ...calibration, skills: nameTestHeroSkills(config.heroId) || (previous && previous.skills) || null };
     if (sameDay) {
       if (previous.previous) record.previous = previous.previous;
-    } else if (previous) record.previous = { day: previous.day, drift: nameTestCalibrationDrift(previous, calibration) };
+    } else if (previous && previous.version === calibration.version) record.previous = { day: previous.day, drift: nameTestCalibrationDrift(previous, calibration) };
     if (JSON.stringify(previous) === JSON.stringify(record)) return;
     all[key] = record;
     writeJsonStorage(NAME_TEST_CALIBRATION_KEY, all);
@@ -21496,7 +21514,8 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
       .map((item) => ({ name: String(item.name || '').trim(), day: localDayKey(item.craftedTime), base: baseStats(item, multipliers) }));
     if (!samples.length) return null;
     const values = (field) => samples.map((sample) => sample.base[field]).filter((value) => value > 0);
-    const best = Object.fromEntries(NAME_WEIGHT_FIELDS.map((field) => [field, values(field).length ? Math.max(...values(field)) : 0]));
+    // 重量最好的是最輕的
+    const best = Object.fromEntries(NAME_WEIGHT_FIELDS.map((field) => [field, values(field).length ? (field === 'wgt' ? Math.min : Math.max)(...values(field)) : 0]));
     const today = localDayKey(Date.now());
     const groups = new Map();
     samples
@@ -21506,8 +21525,8 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
         groups.get(sample.name).push(sample.base);
       });
     // 這種裝備本來就沒有的屬性（短刀沒智力）當 100%，不拉低六圍平均。
-    // 重量照測名表新式：最重的當 20%，每輕 1/10 加 10%（重量下限通常是上限的 20%，最輕約 100%）
-    const ratio = (top, field, value) => (!top[field] ? 1 : field === 'wgt' ? Math.max(0, 1.2 - value / top.wgt) : value / top[field]);
+    // 重量照測名表新式：最輕的 ÷ 這件的重量（表上理論下限 15 ÷ 72.22 ＝ 20.8%），越高越輕
+    const ratio = (top, field, value) => (!top[field] ? 1 : field === 'wgt' ? (value > 0 ? top.wgt / value : 1) : value / top[field]);
     const names = [...groups].map(([name, bases]) => {
       const average = Object.fromEntries(NAME_WEIGHT_FIELDS.map((field) => [field, bases.reduce((sum, base) => sum + base[field], 0) / bases.length]));
       return { name, w: NAME_WEIGHT_FIELDS.map((field) => ratio(best, field, average[field])), average, n: bases.length, good: true };
@@ -21523,7 +21542,7 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
         const ratios = measured.filter((entry) => entry.w[index] > 0).map((entry) => references.get(entry.name)[index] / entry.w[index]);
         return ratios.length ? ratios.reduce((sum, value) => sum + value, 0) / ratios.length : 1;
       });
-      calibration = { day: today, best, factors, names: measured.map((entry) => entry.name) };
+      calibration = { version: NAME_TEST_CALIBRATION_VERSION, day: today, best, factors, names: measured.map((entry) => entry.name) };
       saveNameTestCalibration(config, calibration);
     } else calibration = nameTestCalibration(config);
     // 換算綁在記下那天「做過最好的」數值上，之後最好的變了也照當時的算，尺度才一致
@@ -22094,7 +22113,7 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
           <td><button data-action="name-test-use" data-name="${escapeHtml(entry.name)}" title="把${escapeHtml(config.type)}的鍛造名稱換成這個">用</button></td></tr>`
       )
       .join('')}</table>
-      <div class="hint">用途照測名表的定義：頂名＝全屬性 85%+、防具＝防耐 90%/85%+（武器改看攻耐），沒有「(重)」的還要重量 70%+；差 2% 內算接近。分數照${escapeHtml(weights ? weights.label : '六圍平均')}算。% ＝ 今天這個名稱的平均（換成普通品質）÷ 這個角色用這個配方做過最好的（共 ${results.total} 件、${results.days} 天）；重量照新表算法：1.2 − 重量 ÷ 做過最重的，越高越輕。${
+      <div class="hint">用途照測名表的定義：頂名＝全屬性 85%+、防具＝防耐 90%/85%+（武器改看攻耐），沒有「(重)」的還要重量 70%+；差 2% 內算接近。分數照${escapeHtml(weights ? weights.label : '六圍平均')}算。% ＝ 今天這個名稱的平均（換成普通品質）÷ 這個角色用這個配方做過最好的（共 ${results.total} 件、${results.days} 天）；重量照新表算法：做過最輕的 ÷ 重量，越高越輕。${
         results.references
           ? `已用 ${results.references} 個標準名（📋）換算成測名表的尺度，可以直接跟表上的 % 和門檻比${nameTestReuseDays(config) ? `；換算記下來了，${nameTestReuseDays(config)} 天內同角色同配方不用再做標準名` : ''}${results.calibration && results.calibration.previous && results.calibration.previous.drift !== null ? `（跟 ${results.calibration.previous.day} 記的換算差 ${percent(results.calibration.previous.drift)}%，差越小越能沿用）` : ''}。`
           : results.calibration
