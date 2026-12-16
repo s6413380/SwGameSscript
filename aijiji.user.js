@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         愛吉吉
 // @namespace    local.auto-clicker
-// @version      7.12
+// @version      7.13
 // @description  原地狩獵，可輔助移動到目標關卡（含子區域與地形切換）；可鍛造；體力與血條低時輔助用道具補給；統計戰鬥傷害、治療、控制、擊殺
 // @match        https://myteam.swordgale.online/*
 // @grant        none
@@ -14613,7 +14613,8 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
   // 直接移動（回第 1 層）不會一起走，兩邊各自回去，在第 1 層等到同行才出發
   const BOSS_PARTY_FRESH_MILLISECONDS = 5000;
   const BOSS_PARTY_PRESS_FRESH_MILLISECONDS = 1500;
-  const BOSS_PARTY_APART_MILLISECONDS = 20000;
+  // 3 分鐘：用同行卷之類的道具傳送時，兩邊會有一段時間不同行，太快就回第 1 層會跟它衝突
+  const BOSS_PARTY_APART_MILLISECONDS = 180000;
   const BOSS_PARTY_AWAY_MILLISECONDS = 60000;
   // report：最近一場戰報裡隊友角色的狀態；signature：有沒有進展，狀態列寫等了多久用
   const bossParty = { at: 0, data: null, readingRunId: null, leading: false, apartSince: 0, since: 0, signature: '', report: null, holding: '', blindAlerted: false, stepAt: 0, waitTimer: null, ownPlace: '' };
@@ -14778,7 +14779,8 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
       Object.assign(bossParty, { at: 0, since: 0, apartSince: 0, signature: '' });
       return false;
     }
-    // 自己休息完回來，離開的那段時間不能算成對方沒有進展
+    // 自己休息完回來，離開的那段時間不能算成對方沒有進展，也不能算成走散（走散要連續看 3 分鐘）
+    if (Date.now() - bossParty.stepAt > BOSS_PARTY_AWAY_MILLISECONDS) bossParty.apartSince = 0;
     if (!bossParty.since || Date.now() - bossParty.stepAt > BOSS_PARTY_AWAY_MILLISECONDS) bossParty.since = Date.now();
     bossParty.stepAt = Date.now();
     // 回第 1 層各走各的
@@ -14814,7 +14816,7 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
       if (atStart) return waitBossParty(settings, `在 ${back.area} ${back.stage} 層等 ${who}`);
       if (!bossParty.apartSince) bossParty.apartSince = Date.now();
       // 剛好讀到兩邊位置更新的空檔也會像沒走在一起，多看幾次才算
-      if (Number(info.huntZone) !== 0 && Date.now() - bossParty.apartSince < BOSS_PARTY_APART_MILLISECONDS) return waitBossParty(settings, `跟 ${who} 不在同一層，再確認一次`);
+      if (Number(info.huntZone) !== 0 && Date.now() - bossParty.apartSince < BOSS_PARTY_APART_MILLISECONDS) return waitBossParty(settings, `跟 ${who} 沒有同行，再等 ${Math.ceil((BOSS_PARTY_APART_MILLISECONDS - (Date.now() - bossParty.apartSince)) / 1000)} 秒還是這樣就回起點會合`);
       bossParty.apartSince = 0;
       bossLoopLog(`沒有跟 ${who} 走在一起，回 ${back.area} ${back.stage} 層會合`);
       writeBossLoopState({ ...run, phase: 'down', topDone: 0, target: { area: back.area, stage: back.stage }, away: false });
