@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         愛吉吉
 // @namespace    local.auto-clicker
-// @version      7.14
+// @version      7.15
 // @description  原地狩獵，可輔助移動到目標關卡（含子區域與地形切換）；可鍛造；體力與血條低時輔助用道具補給；統計戰鬥傷害、治療、控制、擊殺
 // @match        https://myteam.swordgale.online/*
 // @grant        none
@@ -17513,7 +17513,11 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     const minimum = Math.min(settings.qualityPickMinMilliseconds, settings.qualityPickMaxMilliseconds);
     const maximum = Math.max(settings.qualityPickMinMilliseconds, settings.qualityPickMaxMilliseconds);
     let done = 0;
-    for (const { checkbox } of targets) {
+    // 勾一個遊戲就重畫一次清單，同一個勾選框可能已經換成別件裝備（排序、換頁、數量變了）：
+    // 每次按之前都核對這列還是當初挑中的那件，不是就不按，免得勾到不符合條件的
+    const expected = targets.map((target) => rowEquipmentId(target.element));
+    let moved = 0;
+    for (const [index, { checkbox, element }] of targets.entries()) {
       if (runId !== qualityPick.runId) {
         setStatus(`已停止勾選，完成 ${done}／${targets.length} 個`);
         return null;
@@ -17521,9 +17525,17 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
       if (!checkbox.isConnected || isBoxChecked(checkbox)) continue;
       if (done) await wait(randomGap(minimum, maximum));
       if (runId !== qualityPick.runId || isBoxChecked(checkbox)) continue;
+      if (expected[index] && (!checkbox.isConnected || rowEquipmentId(element) !== expected[index])) {
+        moved++;
+        continue;
+      }
       checkbox.click();
       done++;
       setStatus(`勾選 ${label} ${done}／${targets.length}`);
+    }
+    if (moved) {
+      setStatus(`已勾選 ${done} 件 ${label}；${moved} 件畫面換了沒勾（避免勾錯），再按一次補勾`);
+      return null;
     }
     return done;
   }
