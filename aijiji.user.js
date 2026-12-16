@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         愛吉吉
 // @namespace    local.auto-clicker
-// @version      7.09
+// @version      7.10
 // @description  原地狩獵，可輔助移動到目標關卡（含子區域與地形切換）；可鍛造；體力與血條低時輔助用道具補給；統計戰鬥傷害、治療、控制、擊殺
 // @match        https://myteam.swordgale.online/*
 // @grant        none
@@ -1791,6 +1791,8 @@
       <div class="row">候選名稱<span style="flex:1"></span><button data-action="name-test-random" title="隨機產生中文名稱加到下面（不會跟已經有的、今天測過的重複）">亂取</button><input data-role="name-test-random-count" type="number" min="1" max="50" value="10" style="flex:none;width:48px">個<button data-action="name-test-clear-names" title="清空候選名稱">清空</button></div>
       <textarea data-name-test="names" rows="4" placeholder="候選名稱，一行一個（或用、隔開）" style="width:100%;box-sizing:border-box;color:#fff;background:#2a2a30;border:1px solid #44444c;border-radius:5px"></textarea>
       <div class="row">加測名表今天這種裝備前<input data-name-test="referenceCount" type="number" min="0" max="5" style="flex:none;width:40px">名當標準（0＝不加）</div>
+      <div class="row">標準名測一次，換算沿用<input data-name-test="referenceReuseDays" type="number" min="0" max="30" style="flex:none;width:40px">天（0＝每天重測）</div>
+      <div class="hint">同角色、同裝備、同配方才沿用；角色的鍛／裁／工變了就自動重測</div>
       <div class="hint">標準名先測；做出來跟表上的 % 對照，把其他名稱換算成測名表的尺度，就能直接跟表上的名稱和門檻比</div>
       <label class="row"><input data-name-test="useForAuto" type="checkbox" style="flex:none;width:auto"> 輔助換名稱：測名表今天這種裝備沒有到門檻的名稱時，改用自測結果（每種裝備分開，名稱效果每種不一樣）</label>
       <label class="row"><input data-name-test="autoDaily" type="checkbox" style="flex:none;width:auto"> 每天 00:00 後輔助測名：佇列裡每種裝備各測一輪（測名表已經有到門檻名稱的種類跳過），測完每種各套用自己的第一名（要開輔助鍛造的「每天輔助換名稱」）</label>
@@ -21120,7 +21122,7 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
   const nameTestRunner = { running: false, runId: 0, timerId: null, failures: 0, status: '' };
 
   function loadNameTest() {
-    const config = { heroId: 0, type: '短刀', recipe: '', names: '', repeat: 1, referenceCount: 2, useForAuto: false, randomStyle: 'common', randomMinLength: 2, randomMaxLength: 12, randomTemplate: '', randomPool: '', randomPools: '', randomKeywords: '', started: {}, ...(readJsonStorage(NAME_TEST_KEY, null) || {}) };
+    const config = { heroId: 0, type: '短刀', recipe: '', names: '', repeat: 1, referenceCount: 2, referenceReuseDays: 7, useForAuto: false, randomStyle: 'common', randomMinLength: 2, randomMaxLength: 12, randomTemplate: '', randomPool: '', randomPools: '', randomKeywords: '', started: {}, ...(readJsonStorage(NAME_TEST_KEY, null) || {}) };
     // 5.34 以前只照日期記 {名稱: 爐數}，當成是當時設定的角色、裝備、配方開的
     Object.entries(config.started || {}).forEach(([day, counts]) => {
       if (Object.values(counts).some((value) => typeof value === 'number')) config.started[day] = { [nameTestConditionKey(config)]: counts };
@@ -21153,9 +21155,66 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
       .map(([name, entry]) => ({ name, w: entry.w }));
   }
 
+  // 標準名換算另外存：測名執行中會把讀進來的設定整包存回去，放在設定裡會被蓋掉
+  const NAME_TEST_CALIBRATION_KEY = 'aijijiNameTestCalibration';
+
+  function nameTestHeroSkills(heroId) {
+    const hero = forgeHeroes.find((entry) => entry.id === Number(heroId));
+    return hero ? { forge: hero.forge, tailor: hero.tailor, craft: hero.craft } : null;
+  }
+
+  function nameTestReuseDays(config) {
+    return Math.min(30, Math.max(0, Math.round(Number(config.referenceReuseDays ?? 7) || 0)));
+  }
+
+  // 同角色、同裝備、同配方上次做標準名記下的換算（做出來的數值 → 測名表的 %）。
+  // 鍛造師技能變了做出來的數值就不同，超過天數也重測
+  function nameTestCalibration(config) {
+    const days = nameTestReuseDays(config);
+    if (!days) return null;
+    const calibration = (readJsonStorage(NAME_TEST_CALIBRATION_KEY, {}) || {})[nameTestConditionKey(config)];
+    if (!calibration) return null;
+    const age = (Date.parse(localDayKey(Date.now())) - Date.parse(calibration.day)) / 86400000;
+    if (!(age >= 0 && age < days)) return null;
+    const skills = nameTestHeroSkills(config.heroId);
+    if (skills && calibration.skills && ['forge', 'tailor', 'craft'].some((key) => Number(skills[key]) !== Number(calibration.skills[key]))) return null;
+    return calibration;
+  }
+
+  // 兩次換算差多少：同一個數值換成表上的 % 差幾成（重量不算），差小代表沿用得準
+  function nameTestCalibrationDrift(previous, next) {
+    const changes = NAME_WEIGHT_FIELDS.map((field, index) => {
+      if (field === 'wgt' || !previous.best[field] || !next.best[field]) return null;
+      const before = previous.factors[index] / previous.best[field];
+      return before ? next.factors[index] / next.best[field] / before - 1 : null;
+    }).filter((value) => value !== null);
+    return changes.length ? changes.reduce((sum, value) => sum + Math.abs(value), 0) / changes.length : null;
+  }
+
+  function saveNameTestCalibration(config, calibration) {
+    const all = readJsonStorage(NAME_TEST_CALIBRATION_KEY, {}) || {};
+    const key = nameTestConditionKey(config);
+    const previous = all[key];
+    const sameDay = previous && previous.day === calibration.day;
+    const record = { ...calibration, skills: nameTestHeroSkills(config.heroId) || (previous && previous.skills) || null };
+    if (sameDay) {
+      if (previous.previous) record.previous = previous.previous;
+    } else if (previous) record.previous = { day: previous.day, drift: nameTestCalibrationDrift(previous, calibration) };
+    if (JSON.stringify(previous) === JSON.stringify(record)) return;
+    all[key] = record;
+    writeJsonStorage(NAME_TEST_CALIBRATION_KEY, all);
+  }
+
+  // 今天還要做標準名嗎：有前幾天記下、還能用的換算就不做（今天記的不算，第二個標準名還要做完）
+  function nameTestNeedsReferences(config) {
+    const calibration = nameTestCalibration(config);
+    return !calibration || calibration.day === localDayKey(Date.now());
+  }
+
   // 實際要測的名稱：標準名排最前面先測，再來是候選名稱
   function nameTestQueue(config) {
-    return [...new Set([...nameTestReferences(config).map((entry) => entry.name), ...nameTestCandidates(config)])];
+    const references = nameTestNeedsReferences(config) ? nameTestReferences(config) : [];
+    return [...new Set([...references.map((entry) => entry.name), ...nameTestCandidates(config)])];
   }
 
   function nameTestRepeat(config) {
@@ -21448,28 +21507,43 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
       });
     // 這種裝備本來就沒有的屬性（短刀沒智力）當 100%，不拉低六圍平均。
     // 重量照測名表新式：最重的當 20%，每輕 1/10 加 10%（重量下限通常是上限的 20%，最輕約 100%）
-    const ratio = (field, value) => (!best[field] ? 1 : field === 'wgt' ? Math.max(0, 1.2 - value / best.wgt) : value / best[field]);
+    const ratio = (top, field, value) => (!top[field] ? 1 : field === 'wgt' ? Math.max(0, 1.2 - value / top.wgt) : value / top[field]);
     const names = [...groups].map(([name, bases]) => {
-      const w = NAME_WEIGHT_FIELDS.map((field) => ratio(field, bases.reduce((sum, base) => sum + base[field], 0) / bases.length));
-      return { name, w, n: bases.length, good: true };
+      const average = Object.fromEntries(NAME_WEIGHT_FIELDS.map((field) => [field, bases.reduce((sum, base) => sum + base[field], 0) / bases.length]));
+      return { name, w: NAME_WEIGHT_FIELDS.map((field) => ratio(best, field, average[field])), average, n: bases.length, good: true };
     });
     // 有做到標準名：每個屬性的換算倍率＝表上的 % ÷ 自己做出來的 %（幾個標準名平均），套到所有名稱，
     // 自測的 % 就跟表上同一個尺度。這種裝備本來沒有的屬性不換
     const references = new Map(nameTestReferences(config).map((entry) => [entry.name, entry.w]));
     const measured = names.filter((entry) => references.has(entry.name));
+    let calibration = null;
     if (measured.length) {
       const factors = NAME_WEIGHT_FIELDS.map((field, index) => {
         if (!best[field]) return 1;
         const ratios = measured.filter((entry) => entry.w[index] > 0).map((entry) => references.get(entry.name)[index] / entry.w[index]);
         return ratios.length ? ratios.reduce((sum, value) => sum + value, 0) / ratios.length : 1;
       });
+      calibration = { day: today, best, factors, names: measured.map((entry) => entry.name) };
+      saveNameTestCalibration(config, calibration);
+    } else calibration = nameTestCalibration(config);
+    // 換算綁在記下那天「做過最好的」數值上，之後最好的變了也照當時的算，尺度才一致
+    if (calibration) {
       names.forEach((entry) => {
         entry.ownW = entry.w;
-        entry.w = entry.w.map((value, index) => value * factors[index]);
+        entry.w = NAME_WEIGHT_FIELDS.map((field, index) =>
+          best[field] && calibration.best[field] ? ratio(calibration.best, field, entry.average[field]) * calibration.factors[index] : entry.w[index]
+        );
         if (references.has(entry.name)) entry.sheetW = references.get(entry.name);
       });
     }
-    return { total: samples.length, days: new Set(samples.map((sample) => sample.day)).size, names, references: measured.length };
+    const stored = calibration && (readJsonStorage(NAME_TEST_CALIBRATION_KEY, {}) || {})[nameTestConditionKey(config)];
+    return {
+      total: samples.length,
+      days: new Set(samples.map((sample) => sample.day)).size,
+      names,
+      references: measured.length,
+      calibration: calibration && { day: calibration.day, names: calibration.names, previous: stored && stored.day === calibration.day ? stored.previous : null },
+    };
   }
 
   // 給人貼回去分析名稱和屬性的關係：同角色、同裝備、同配方的每一件都列出原始值和換成普通品質的值，
@@ -21974,7 +22048,7 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     const config = loadNameTest();
     panel.querySelectorAll('[data-name-test]').forEach((input) => {
       const field = input.dataset.nameTest;
-      config[field] = input.type === 'checkbox' ? input.checked : ['heroId', 'repeat', 'referenceCount', 'dailyRandom', 'randomMinLength', 'randomMaxLength'].includes(field) ? Number(input.value) || 0 : input.value;
+      config[field] = input.type === 'checkbox' ? input.checked : ['heroId', 'repeat', 'referenceCount', 'referenceReuseDays', 'dailyRandom', 'randomMinLength', 'randomMaxLength'].includes(field) ? Number(input.value) || 0 : input.value;
     });
     return config;
   }
@@ -22021,7 +22095,11 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
       )
       .join('')}</table>
       <div class="hint">用途照測名表的定義：頂名＝全屬性 85%+、防具＝防耐 90%/85%+（武器改看攻耐），沒有「(重)」的還要重量 70%+；差 2% 內算接近。分數照${escapeHtml(weights ? weights.label : '六圍平均')}算。% ＝ 今天這個名稱的平均（換成普通品質）÷ 這個角色用這個配方做過最好的（共 ${results.total} 件、${results.days} 天）；重量照新表算法：1.2 − 重量 ÷ 做過最重的，越高越輕。${
-        results.references ? `已用 ${results.references} 個標準名（📋）換算成測名表的尺度，可以直接跟表上的 % 和門檻比。` : '紀錄少時基準偏低、% 會偏高，只看名次比較準（加標準名就能換算成表的尺度）。'
+        results.references
+          ? `已用 ${results.references} 個標準名（📋）換算成測名表的尺度，可以直接跟表上的 % 和門檻比${nameTestReuseDays(config) ? `；換算記下來了，${nameTestReuseDays(config)} 天內同角色同配方不用再做標準名` : ''}${results.calibration && results.calibration.previous && results.calibration.previous.drift !== null ? `（跟 ${results.calibration.previous.day} 記的換算差 ${percent(results.calibration.previous.drift)}%，差越小越能沿用）` : ''}。`
+          : results.calibration
+            ? `沿用 ${results.calibration.day} 做標準名（${results.calibration.names.map(escapeHtml).join('、')}）記下的換算，已換成測名表的尺度。`
+            : '紀錄少時基準偏低、% 會偏高，只看名次比較準（加標準名就能換算成表的尺度）。'
       }同名稱只做 1 件時還會有隨機誤差，前幾名差不多的話每個多做 1～2 件再比${pending.length ? `；做好還沒讀到：${pending.map(escapeHtml).join('、')}` : ''}</div>`;
   }
 
@@ -22035,11 +22113,17 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
       return sum + nameTestQueue({ ...config, ...target }).reduce((count, name) => count + Math.min(started[name] || 0, nameTestRepeat(config)), 0);
     }, 0);
     const total = targets.reduce((sum, target) => sum + nameTestQueue({ ...config, ...target }).length, 0) * nameTestRepeat(config);
-    const references = nameTestReferences(nameTestTargetFor(config, config.type) || config);
+    const viewed = nameTestTargetFor(config, config.type) || config;
+    const references = nameTestReferences(viewed);
+    const reused = nameTestNeedsReferences(viewed) ? null : nameTestCalibration(viewed);
     const recipe = parseRecipeLoosely(config.recipe);
     const enough = targets.length === 1 && recipe.length && mineStock.length ? forgesPossible(recipe, mineStock) : null;
     box.innerHTML = `${nameTestRunner.running ? '🟢 測名中' : '⚪ 沒在測'}・今天 ${done}/${total} 爐${
-      Number(config.referenceCount) > 0 ? `・標準名：${references.length ? references.map((entry) => escapeHtml(entry.name)).join('、') : `測名表今天沒有${escapeHtml(config.type)}的名稱`}` : ''
+      Number(config.referenceCount) > 0
+        ? reused
+          ? `・標準名：沿用 ${reused.day} 的換算，今天不做`
+          : `・標準名：${references.length ? references.map((entry) => escapeHtml(entry.name)).join('、') : `測名表今天沒有${escapeHtml(config.type)}的名稱`}`
+        : ''
     }${targets.length > 1 ? `（${escapeHtml(nameTestProgressText(config))}）` : ''}${enough === null ? '' : `・材料夠 ${enough} 爐${enough < total - done ? '（<span style="color:#f87171">不夠測完</span>）' : ''}`}${
       nameTestRunner.status ? `<br>${escapeHtml(nameTestRunner.status)}` : ''
     }${(config.badNames || []).length ? `<br><span style="color:#fca5a5">遊戲不收的名稱（會跳過）：${config.badNames.map(escapeHtml).join('、')}</span>` : ''}`;
