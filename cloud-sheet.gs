@@ -66,7 +66,8 @@ function doGet(event) {
     const sheet = sheetFor(name);
     const total = sheet.getLastRow() - 1;
     const asked = Number(event.parameter['after_' + name]) || 0;
-    const after = asked < 0 ? Math.max(0, total + asked) : asked;
+    // 清過舊資料後列數變少，腳本記的位置比總列數還大：從頭重給（腳本用 id 去重，不會重複）
+    const after = asked < 0 ? Math.max(0, total + asked) : asked > total ? 0 : asked;
     const count = Math.max(0, Math.min(PAGE_ROWS, total - after));
     const base = SHEETS[name].length;
     const extra = extraColumns(name).length;
@@ -132,6 +133,74 @@ function doPost(event) {
     return jsonOutput({ ok: true, added, columns: EXTRA_COLUMNS });
   } catch (error) {
     return jsonOutput({ ok: false, error: String(error) });
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+// ---------- 手動清理（在 Apps Script 編輯器選函式按「執行」；網址呼叫不到） ----------
+// 清之前先「檔案 → 建立副本」備份。清掉後插件下次同步會從頭重抓剩下的列
+
+// 鍛造裝備：只留今天（試算表時區的 00:00 之後）做的
+function pruneEquipmentBeforeToday() {
+  const tz = Session.getScriptTimeZone();
+  const cutoff = new Date(Utilities.formatDate(new Date(), tz, "yyyy-MM-dd'T'00:00:00XXX")).getTime();
+  // craftedTime 在第 15 欄
+  return pruneSheet('equipment', 15, cutoff);
+}
+
+// 抽卡：只留最近 30 天
+function pruneDrawsOlderThanMonth() {
+  // at 在第 2 欄（毫秒）
+  return pruneSheet('draws', 2, Date.now() - 30 * 24 * 3600 * 1000);
+}
+
+function cellTime(value) {
+  if (value instanceof Date) return value.getTime();
+  const number = Number(value);
+  if (isFinite(number) && number > 1e12) return number;
+  const parsed = Date.parse(String(value));
+  return isFinite(parsed) ? parsed : NaN;
+}
+
+// 時間比 cutoff 早的列刪掉；看不懂時間的列留著。留下的列先抄到最後面，再一次刪掉前面整段（比一列一列刪快很多）
+function pruneSheet(name, timeColumn, cutoff) {
+  const lock = LockService.getScriptLock();
+  lock.waitLock(30000);
+  try {
+    const sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(name);
+    if (!sheet) throw new Error('找不到分頁 ' + name);
+    const last = sheet.getLastRow();
+    if (last < 2) return '沒有資料';
+    const width = sheet.getLastColumn();
+    const times = sheet.getRange(2, timeColumn, last - 1, 1).getValues();
+    const keep = [];
+    times.forEach((row, index) => {
+      const time = cellTime(row[0]);
+      if (!(time < cutoff)) keep.push(index + 2);
+    });
+    const removed = last - 1 - keep.length;
+    if (!removed) return '沒有要刪的';
+    // 留下的列多半連在最後面：連續的一段一起讀
+    const kept = [];
+    let start = 0;
+    while (start < keep.length) {
+      let end = start;
+      while (end + 1 < keep.length && keep[end + 1] === keep[end] + 1) end++;
+      sheet.getRange(keep[start], 1, end - start + 1, width).getValues().forEach((row) => kept.push(row));
+      start = end + 1;
+    }
+    const formats = kept.map((row) => row.map((value) => (typeof value === 'number' ? 'General' : '@')));
+    sheet.insertRowsAfter(last, Math.max(1, kept.length));
+    if (kept.length) {
+      const range = sheet.getRange(last + 1, 1, kept.length, width);
+      range.setNumberFormats(formats);
+      range.setValues(kept);
+    }
+    sheet.deleteRows(2, last - 1);
+    const text = name + '：刪掉 ' + removed + ' 列，留下 ' + kept.length + ' 列';
+    Logger.log(text);
+    return text;
   } finally {
     lock.releaseLock();
   }
