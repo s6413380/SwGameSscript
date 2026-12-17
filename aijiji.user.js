@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         愛吉吉
 // @namespace    local.auto-clicker
-// @version      7.19
+// @version      7.20
 // @description  原地狩獵，可輔助移動到目標關卡（含子區域與地形切換）；可鍛造；體力與血條低時輔助用道具補給；統計戰鬥傷害、治療、控制、擊殺
 // @match        https://myteam.swordgale.online/*
 // @grant        none
@@ -25290,11 +25290,14 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
   // 我方名字統一一個顏色；要查某個角色時點上面的名字，那個人才換成醒目的黃底
   const REPORT_NAME_COLOR = '#7dd3fc';
   const REPORT_PICKED_STYLE = 'background:#fde047;color:#1c1917;border-radius:3px;padding:0 2px';
+  // 敵人名字：平常淡紅，選到的那隻橘底
+  const REPORT_ENEMY_COLOR = '#fca5a5';
+  const REPORT_ENEMY_PICKED_STYLE = 'background:#fb923c;color:#1c1917;border-radius:3px;padding:0 2px';
   const REPORT_KINDS = [['', '全部'], ['crit', '紅字'], ['hurt', '我方被打'], ['heal', '回復'], ['key', '關鍵']];
   const REPORT_FILTER_KEY = 'aijijiReportFilter';
   // 篩選條件換一場、重新整理都留著，連續盯同一個角色不用每場重點
   const reportFilter = (() => {
-    const fallback = { focus: '', kind: '', search: '', hideOthers: false };
+    const fallback = { focus: '', enemy: '', kind: '', search: '', hideOthers: false };
     try {
       return { ...fallback, ...JSON.parse(localStorage.getItem(REPORT_FILTER_KEY) || '{}') };
     } catch {
@@ -25314,41 +25317,77 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     return Array.isArray(side) ? side.map((fighter) => fighter && fighter.name).filter(Boolean) : [];
   }
 
-  // 行首是我方角色＝他出手；縮排的子行（群體技能第 N 擊）算上面那行的人
-  function reportLineEntries(report, party) {
+  // 「狐蝠1」不能比到「狐蝠10」：名字後面接數字就不算
+  function reportLineMentions(line, name) {
+    return Boolean(name) && new RegExp(`${escapeRegExp(name)}(?!\\d)`).test(line);
+  }
+
+  // 長的名字先比，「哥布林王」才不會被當成「哥布林」
+  function reportLineStarter(line, names) {
+    const trimmed = line.trim();
+    return names
+      .slice()
+      .sort((first, second) => second.length - first.length)
+      .find((name) => trimmed.startsWith(name) && !/^\d/.test(trimmed.slice(name.length))) || '';
+  }
+
+  // 行首是我方角色＝他出手；縮排的子行（群體技能第 N 擊）算上面那行的人。敵人也一樣記 enemyActor
+  function reportLineEntries(report, party, enemies = []) {
     let actor = '';
+    let enemyActor = '';
     return report.messages
       .filter((message) => String(message.m || '').trim())
       .map((message) => {
         const line = String(message.m);
         const indented = Boolean(Number(message.indent));
-        if (!indented) actor = party.find((name) => line.trim().startsWith(name)) || '';
+        if (!indented) {
+          actor = party.find((name) => line.trim().startsWith(name)) || '';
+          enemyActor = actor ? '' : reportLineStarter(line, enemies);
+        }
         const kinds = [];
         if (message.s === 'critical') kinds.push('crit');
         if (message.dmged === 'a') kinds.push('hurt');
         if (message.s === 'heal') kinds.push('heal');
         if (message.crucial) kinds.push('key');
-        return { line, indented, actor, kinds, crucial: Boolean(message.crucial), color: REPORT_COLORS[message.s] || REPORT_COLORS.default };
+        return { line, indented, actor, enemyActor, kinds, crucial: Boolean(message.crucial), color: REPORT_COLORS[message.s] || REPORT_COLORS.default };
       });
   }
 
-  // 被別人打、被補血的行也算這個角色的（名字出現在行裡）
+  // 這場戰報裡有這隻敵人才算有選；換一場沒有同名的就當沒選
+  function reportPickedEnemy() {
+    const current = pageReport.current;
+    return current && reportFilter.enemy && current.enemies.includes(reportFilter.enemy) ? reportFilter.enemy : '';
+  }
+
+  // 被別人打、被補血的行也算這個角色的（名字出現在行裡）；敵人也一樣，我方、敵方都選時要兩個都有關
   function reportLineMatches(entry, kind = reportFilter.kind) {
     const keyword = reportFilter.search.trim();
-    return (!reportFilter.focus || entry.actor === reportFilter.focus || entry.line.includes(reportFilter.focus)) && (!kind || entry.kinds.includes(kind)) && (!keyword || entry.line.includes(keyword));
+    const enemy = reportPickedEnemy();
+    return (
+      (!reportFilter.focus || entry.actor === reportFilter.focus || entry.line.includes(reportFilter.focus)) &&
+      (!enemy || entry.enemyActor === enemy || reportLineMentions(entry.line, enemy)) &&
+      (!kind || entry.kinds.includes(kind)) &&
+      (!keyword || entry.line.includes(keyword))
+    );
   }
 
   // 長的先比，「哥布林王」才不會被切成「哥布林」＋「王」；split 帶括號，奇數格就是比到的字
-  function markReportLine(line, party) {
+  function markReportLine(line, party, enemies = []) {
     const keyword = reportFilter.search.trim();
-    const words = [...new Set([...party, keyword].filter(Boolean))].sort((first, second) => second.length - first.length);
+    const words = [...new Set([...party, ...enemies, keyword].filter(Boolean))].sort((first, second) => second.length - first.length);
     if (!words.length) return escapeHtml(line);
+    const enemy = reportPickedEnemy();
+    // 敵人名字後面接數字的（狐蝠1 比到狐蝠10 的前半）不比
+    const pattern = words.map((word) => (enemies.includes(word) && !party.includes(word) ? `${escapeRegExp(word)}(?!\\d)` : escapeRegExp(word))).join('|');
     return line
-      .split(new RegExp(`(${words.map(escapeRegExp).join('|')})`, 'g'))
+      .split(new RegExp(`(${pattern})`, 'g'))
       .map((part, index) => {
         if (index % 2 === 0) return escapeHtml(part);
         if (party.includes(part)) {
           return part === reportFilter.focus ? `<b style="${REPORT_PICKED_STYLE}">${escapeHtml(part)}</b>` : `<b style="color:${REPORT_NAME_COLOR}">${escapeHtml(part)}</b>`;
+        }
+        if (enemies.includes(part) && part !== keyword) {
+          return part === enemy ? `<b style="${REPORT_ENEMY_PICKED_STYLE}">${escapeHtml(part)}</b>` : `<span style="color:${REPORT_ENEMY_COLOR}">${escapeHtml(part)}</span>`;
         }
         return `<mark style="background:#f59e0b;color:#1c1917;border-radius:2px">${escapeHtml(part)}</mark>`;
       })
@@ -25373,12 +25412,21 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
   function reportLogBodyHtml() {
     const current = pageReport.current;
     if (!current) return '';
-    const { entries, party, members, totals } = current;
+    const { entries, party, enemies, members, totals } = current;
+    const enemy = reportPickedEnemy();
     const chip = (attribute, value, label, picked, title) =>
-      `<button type="button" ${attribute}="${escapeHtml(value)}" title="${title}" style="margin:0 4px 3px 0;padding:0 8px;border-radius:10px;border:1px solid ${picked ? '#fde047' : '#57534e'};background:${picked ? '#fde047' : '#292524'};color:${picked ? '#1c1917' : attribute === 'data-ac-focus' ? REPORT_NAME_COLOR : '#d6d3d1'};font-weight:bold;cursor:pointer">${label}</button>`;
+      `<button type="button" ${attribute}="${escapeHtml(value)}" title="${title}" style="margin:0 4px 3px 0;padding:0 8px;border-radius:10px;border:1px solid ${picked ? '#fde047' : '#57534e'};background:${picked ? '#fde047' : '#292524'};color:${picked ? '#1c1917' : attribute === 'data-ac-focus' ? REPORT_NAME_COLOR : attribute === 'data-ac-enemy' ? REPORT_ENEMY_COLOR : '#d6d3d1'};font-weight:bold;cursor:pointer">${label}</button>`;
     const people = party.length
       ? `<div>${chip('data-ac-focus', '', '全隊', !reportFilter.focus, '不限角色')}${party
           .map((name) => chip('data-ac-focus', name, escapeHtml(name), reportFilter.focus === name, reportFilter.focus === name ? '再點一下取消' : '只看這個角色出手、被打、被補的行'))
+          .join('')}</div>`
+      : '';
+    const foes = enemies.length
+      ? `<div><span style="color:#a8a29e;margin-right:4px">敵方</span>${chip('data-ac-enemy', '', '全部', !enemy, '不限敵人')}${enemies
+          .map((name) => {
+            const count = entries.filter((entry) => entry.enemyActor === name || reportLineMentions(entry.line, name)).length;
+            return chip('data-ac-enemy', name, `${escapeHtml(name)} <span style="font-weight:normal;opacity:.75">${count}</span>`, enemy === name, enemy === name ? '再點一下取消' : '只看這隻敵人出手、被打的行（同時選我方角色＝兩邊都有關的行）');
+          })
           .join('')}</div>`
       : '';
     const kinds = `<div>${REPORT_KINDS.map(([kind, label]) => {
@@ -25392,12 +25440,13 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
         if (matched) shown++;
         if (!matched && reportFilter.hideOthers) return '';
         const picked = reportFilter.focus && entry.actor === reportFilter.focus;
-        const mark = entry.crucial ? '#f87171' : picked ? '#fde047' : '';
-        return `<div style="padding-left:${(entry.indented ? 18 : 0) + (mark ? 5 : 0)}px;color:${entry.color};${mark ? `border-left:3px solid ${mark};` : ''}${entry.crucial ? 'font-weight:bold;' : ''}${matched ? '' : 'opacity:.28;'}">${markReportLine(entry.line, party)}</div>`;
+        const enemyPicked = enemy && entry.enemyActor === enemy;
+        const mark = entry.crucial ? '#f87171' : picked ? '#fde047' : enemyPicked ? '#fb923c' : '';
+        return `<div style="padding-left:${(entry.indented ? 18 : 0) + (mark ? 5 : 0)}px;color:${entry.color};${mark ? `border-left:3px solid ${mark};` : ''}${entry.crucial ? 'font-weight:bold;' : ''}${matched ? '' : 'opacity:.28;'}">${markReportLine(entry.line, party, enemies)}</div>`;
       })
       .join('');
-    const filtering = reportFilter.focus || reportFilter.kind || reportFilter.search.trim();
-    return `${people}${kinds}${reportFocusSummary(members, totals)}
+    const filtering = reportFilter.focus || enemy || reportFilter.kind || reportFilter.search.trim();
+    return `${people}${foes}${kinds}${reportFocusSummary(members, totals)}
       ${filtering ? `<div style="color:#a8a29e">符合 ${shown}／${entries.length} 行</div>` : ''}
       <div style="font:12px/1.6 monospace;max-height:420px;overflow:auto">${lines || '<span style="color:#78716c">沒有符合的行</span>'}</div>`;
   }
@@ -25671,7 +25720,8 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
       .join('・');
     const party = fighterNames(report.a);
     const members = reportMembers(report);
-    pageReport.current = { entries: reportLineEntries(report, party), party, members, totals: members ? sumMembers(members) : {} };
+    const enemies = [...new Set(fighterNames(report.b))].filter((name) => !party.includes(name));
+    pageReport.current = { entries: reportLineEntries(report, party, enemies), party, enemies, members, totals: members ? sumMembers(members) : {} };
     const tools = `<div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-bottom:4px">
         <input data-ac-search value="${escapeHtml(reportFilter.search)}" placeholder="搜尋：技能、怪物、中毒…" style="flex:1;min-width:140px;padding:1px 6px;color:#e7e5e4;background:#1c1917;border:1px solid #57534e;border-radius:4px">
         <label style="white-space:nowrap;cursor:pointer"><input type="checkbox" data-ac-hide-others ${reportFilter.hideOthers ? 'checked' : ''}> 隱藏不符合的</label>
@@ -25809,7 +25859,7 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
       else pageReport.openMembers.delete(name);
     }, true);
     document.addEventListener('click', (event) => {
-      const button = event.target.closest && event.target.closest(`#${PAGE_REPORT_ID} [data-ac-focus], #${PAGE_REPORT_ID} [data-ac-kind], #${PAGE_REPORT_ID} [data-ac-copy-lines]`);
+      const button = event.target.closest && event.target.closest(`#${PAGE_REPORT_ID} [data-ac-focus], #${PAGE_REPORT_ID} [data-ac-enemy], #${PAGE_REPORT_ID} [data-ac-kind], #${PAGE_REPORT_ID} [data-ac-copy-lines]`);
       if (!button) return;
       event.preventDefault();
       event.stopPropagation();
@@ -25821,6 +25871,9 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
         reportFilter.focus = reportFilter.focus === button.dataset.acFocus ? '' : button.dataset.acFocus;
         // 傷害表的名字也要跟著換底色，整塊重畫
         renderPageReport(true);
+      } else if ('acEnemy' in button.dataset) {
+        reportFilter.enemy = reportPickedEnemy() === button.dataset.acEnemy ? '' : button.dataset.acEnemy;
+        refreshReportLog();
       } else {
         reportFilter.kind = button.dataset.acKind;
         refreshReportLog();
