@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         愛吉吉
 // @namespace    local.auto-clicker
-// @version      7.16
+// @version      7.17
 // @description  原地狩獵，可輔助移動到目標關卡（含子區域與地形切換）；可鍛造；體力與血條低時輔助用道具補給；統計戰鬥傷害、治療、控制、擊殺
 // @match        https://myteam.swordgale.online/*
 // @grant        none
@@ -1803,7 +1803,7 @@
       <input data-name-test="randomKeywords" placeholder="關鍵字（選填）：每個名稱至少含一個，其他字照上面的系列補，例：鐵壁、守護" title="空白或、隔開；有時兩個關鍵字一起用，前後隨機加 0～2 段系列字詞" style="width:100%;box-sizing:border-box">
       <input data-name-test="randomPool" placeholder="自己填字詞（選「自己填字詞」才用）：用空白或、隔開，例：鋼、鐵壁、守護、堅" style="width:100%;box-sizing:border-box">
       <div class="row">每天亂取<input data-name-test="dailyRandom" type="number" min="0" max="50" style="flex:none;width:48px">個新名稱來測（0＝用下面的清單）</div>
-      <div class="row"><button data-action="name-test-start" style="font-weight:bold">開始測名</button><button data-action="name-test-stop">停止</button><button data-action="name-test-refresh">讀取裝備並更新結果</button><button data-action="name-test-export" title="把這個角色、裝備、配方做過的每一件（含原始數值和名稱編碼）複製成文字">複製分析資料</button><button data-action="name-test-xlsx" title="下載 Excel 檔：總覽（每組的名次和 %）＋每組一張做過的每一件">匯出 Excel</button></div>
+      <div class="row"><button data-action="name-test-start" style="font-weight:bold">開始測名</button><button data-action="name-test-stop">停止</button><button data-action="name-test-refresh">讀取裝備並更新結果</button><button data-action="name-sheet-refresh" title="重新讀取測名表（跟配方頁的「更新測名表」一樣）">更新測名表</button><button data-action="name-test-export" title="把這個角色、裝備、配方做過的每一件（含原始數值和名稱編碼）複製成文字">複製分析資料</button><button data-action="name-test-xlsx" title="下載 Excel 檔：總覽（每組的名次和 %）＋每組一張做過的每一件">匯出 Excel</button></div>
       <textarea data-role="name-test-export" rows="4" readonly style="display:none;width:100%;box-sizing:border-box;color:#fff;background:#2a2a30;border:1px solid #44444c;border-radius:5px"></textarea>
       <div data-role="name-test-status" class="hint"></div>
       <div data-role="name-test-sort"></div>
@@ -15593,6 +15593,7 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
         .then((weights) => {
           setStatus(`測名表已更新（今天 ${Object.keys(weights.days[localDayKey(Date.now())] || {}).length} 個名稱）`);
           renderRecipes();
+          if (activeTab === 'nameTest') renderNameTest();
         })
         .catch((error) => setStatus(`讀取測名表失敗（${error.message}）`));
     } else if (action === 'recipe-use') {
