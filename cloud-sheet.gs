@@ -14,11 +14,18 @@ const SHEETS = {
   // 抽卡結果（英雄 id 唯一）、刮刮樂每次的花費與獎項（prizes 是 JSON），大家的合起來看機率
   draws: ['heroId', 'at', 'item', 'type', 'tier', 'potential', 'contributor', 'uploadedAt'],
   scratches: ['key', 'at', 'card', 'count', 'cost', 'won', 'prizes', 'contributor', 'uploadedAt'],
+  // 自測名稱每天每組（角色＋裝備＋配方＋名稱）一列，% 是換算成測名表尺度的；同一組再傳會蓋掉（件數變多、結果更準）
+  nameTests: ['key', 'day', 'hero', 'forge', 'tailor', 'craft', 'type', 'recipe', 'name', 'count', 'atk', 'def', 'int', 'lck', 'wgt', 'dur', 'six', 'scale', 'contributor', 'uploadedAt'],
 };
+// 這些分頁同一個鍵再傳就更新那一列（其他分頁第一筆為準）
+const UPSERT_SHEETS = ['nameTests'];
+// 只收不給：腳本同步時不下載（要看就開試算表）
+const UPLOAD_ONLY_SHEETS = ['nameTests'];
 // 後來加的欄位接在「上傳時間」後面，舊資料的欄位不用搬；舊版腳本送來沒有這幾欄的列也收（留空）
 const EXTRA_COLUMNS = {
   // 開爐當下鍛造師的鍛造／裁縫／工藝（遊戲畫面手動開的爐記不到，留空）
-  equipment: ['forge', 'tailor', 'craft'],
+  // purpose：use 自己用／sell 鍊金；nameBonus：開爐當下這個名稱的加成（攻防智幸重耐 %，來源 sheet 測名表／own 自測）
+  equipment: ['forge', 'tailor', 'craft', 'purpose', 'nameBonus'],
 };
 // 跟遊戲腳本的 CLOUD_PAGE_ROWS 要一樣，腳本靠「拿到的列數少於這個」判斷已經抓完
 const PAGE_ROWS = 3000;
@@ -55,7 +62,7 @@ function jsonOutput(data) {
 function doGet(event) {
   const result = {};
   const only = event.parameter.only;
-  Object.keys(SHEETS).filter((name) => !only || name === only).forEach((name) => {
+  Object.keys(SHEETS).filter((name) => (only ? name === only : !UPLOAD_ONLY_SHEETS.includes(name))).forEach((name) => {
     const sheet = sheetFor(name);
     const total = sheet.getLastRow() - 1;
     const asked = Number(event.parameter['after_' + name]) || 0;
@@ -87,17 +94,30 @@ function doPost(event) {
       const sheet = sheetFor(name);
       const last = sheet.getLastRow();
       // 第一欄是唯一鍵，同一筆不管誰傳、傳幾次都只留一份
-      const known = new Set(last > 1 ? sheet.getRange(2, 1, last - 1, 1).getValues().map((row) => String(row[0])) : []);
+      const keyRows = new Map(last > 1 ? sheet.getRange(2, 1, last - 1, 1).getValues().map((row, index) => [String(row[0]), index + 2]) : []);
+      const known = new Set(keyRows.keys());
+      const upsert = UPSERT_SHEETS.includes(name);
       const fresh = [];
+      let updated = 0;
       incoming.forEach((row) => {
-        if (!Array.isArray(row) || (row.length !== width - 2 && row.length !== width - 2 + extra)) return;
+        // 新欄位可以只帶前幾個（舊版腳本），沒帶的留空
+        if (!Array.isArray(row) || row.length < width - 2 || row.length > width - 2 + extra) return;
         const key = String(row[0]);
-        if (!key || known.has(key)) return;
-        known.add(key);
+        if (!key) return;
         const cells = row.map((value) => (typeof value === 'number' && isFinite(value) ? value : String(value).slice(0, MAX_TEXT_LENGTH)));
         const extras = cells.slice(width - 2);
         while (extras.length < extra) extras.push('');
-        fresh.push(cells.slice(0, width - 2).concat([contributor, now], extras));
+        const line = cells.slice(0, width - 2).concat([contributor, now], extras);
+        if (known.has(key)) {
+          if (!upsert || !keyRows.has(key)) return;
+          const range = sheet.getRange(keyRows.get(key), 1, 1, width + extra);
+          range.setNumberFormats([line.map((value) => (typeof value === 'number' ? 'General' : '@'))]);
+          range.setValues([line]);
+          updated++;
+          return;
+        }
+        known.add(key);
+        fresh.push(line);
       });
       if (fresh.length) {
         const needed = last + fresh.length - sheet.getMaxRows();
@@ -107,7 +127,7 @@ function doPost(event) {
         range.setNumberFormats(fresh.map((row) => row.map((value) => (typeof value === 'number' ? 'General' : '@'))));
         range.setValues(fresh);
       }
-      added[name] = fresh.length;
+      added[name] = fresh.length + updated;
     });
     return jsonOutput({ ok: true, added, columns: EXTRA_COLUMNS });
   } catch (error) {

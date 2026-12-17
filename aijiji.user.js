@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         愛吉吉
 // @namespace    local.auto-clicker
-// @version      7.18
+// @version      7.19
 // @description  原地狩獵，可輔助移動到目標關卡（含子區域與地形切換）；可鍛造；體力與血條低時輔助用道具補給；統計戰鬥傷害、治療、控制、擊殺
 // @match        https://myteam.swordgale.online/*
 // @grant        none
@@ -579,6 +579,7 @@
     cloudSyncEnabled: true,
     // 勾著時開爐做的裝備（配方）只留在自己這邊；跟統計版同一個意思
     forgeNoUpload: false,
+    forgeSellNoUpload: false,
     huntStatsEnabled: true,
     incomeEnabled: true,
     // 「材料」頁直接鍛造：配方（名稱×數量、…）、裝備名稱（名稱每天影響數值，自己取）、第幾個鍛造坊
@@ -1940,6 +1941,8 @@
       <div class="row">網址<input data-field="cloudUrl" placeholder="留空＝用內建的共用試算表"></div>
       <div class="row">署名<input data-field="cloudName" placeholder="試算表上顯示是誰傳的（空白＝用遊戲暱稱）"></div>
       <label class="row"><input data-field="forgeNoUpload" type="checkbox" style="flex:none;width:auto"> 鍛造的不上傳（配方不公開）</label>
+      <label class="row"><input data-field="forgeSellNoUpload" type="checkbox" style="flex:none;width:auto"> 鍊金（用途「賣」）的不上傳</label>
+      <div class="hint">上傳的裝備都會註明用途（自己用／鍊金）和開爐當下名稱的加成 %，分析時可以分開看</div>
       <div class="hint">勾著的時候開爐做出來的裝備和配方只留在自己這邊，不會傳上雲端；之後取消勾選也不會補傳。勾之前做的照常上傳</div>
       <div class="row"><span data-role="cloud-status" class="hint" style="flex:1"></span><button data-action="cloud-sync-now">立即同步</button></div>
     </div>
@@ -19041,6 +19044,25 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     }
   }
 
+  // 開爐當下這個名稱今天的加成（攻防智幸重耐，各是上限的幾 %）：先看測名表，沒有再看自測；都沒有回傳 null
+  function forgeNameBonus(type, name) {
+    const trimmed = String(name || '').trim();
+    if (!trimmed || !type) return null;
+    const round = (w) => w.map((value) => Math.round((Number(value) || 0) * 1000) / 10);
+    try {
+      const sheet = sheetNamesToday(type)[trimmed];
+      if (sheet && Array.isArray(sheet.w)) return { source: 'sheet', w: round(sheet.w) };
+      const config = loadNameTest();
+      const target = nameTestTargetFor(config, type);
+      const results = target && nameTestResults(target);
+      const own = results && results.names.find((entry) => entry.name === trimmed);
+      if (own) return { source: 'own', w: round(own.w) };
+    } catch {
+      // 測名表還沒讀、自測資料不齊都當成不知道，不擋開爐記錄
+    }
+    return null;
+  }
+
   // 鍛造師的鍛造、裁縫、工藝會影響成品（裁縫管布料皮革、工藝管石材寶石），只有開工當下的數值才準
   function rememberForgeStart(requestBody, data) {
     const body = parseJsonText(requestBody);
@@ -19060,6 +19082,8 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
       ...(forgeNoUploadNow() ? { noUpload: true } : {}),
     });
     const started = forges[forges.length - 1];
+    const bonus = forgeNameBonus(started.type, body.name);
+    if (bonus) started.nameBonus = bonus;
     rememberForgeDuration(started, hero);
     pending[body.heroId] = forges.slice(-FORGE_PENDING_PER_HERO);
     writeJsonStorage(FORGE_PENDING_KEY, pending);
@@ -19257,6 +19281,8 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
           heroId: Number(heroId),
           ...(forge.skills ? { skills: forge.skills } : {}),
           ...(forge.noUpload ? { noUpload: true } : {}),
+          ...(forge.purpose ? { purpose: forge.purpose } : {}),
+          ...(forge.nameBonus ? { nameBonus: forge.nameBonus } : {}),
         };
         matched.push(equipment);
         if (forge.purpose === 'sell') markEquipmentForSale(equipment.id, true);
@@ -23177,28 +23203,69 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
   }
 
   // 只傳自己鍛造、有材料紀錄的；別人的是從雲端下載來的，不再傳回去
-  // withSkills：試算表已經更新成有 forge/tailor/craft 欄（舊版收到多的欄位會整列丟掉）
-  function cloudEquipmentRows(withSkills = false) {
+  // columns：試算表回應裡新加的欄位名稱，照它的順序帶；舊版試算表收到多的欄位會整列丟掉，所以只帶它認得的
+  function cloudEquipmentRows(columns = [], sellNoUpload = false) {
     const own = readJsonStorage(FORGED_EQUIPMENTS_KEY, {});
     const forges = readJsonStorage(OWN_FORGE_MATERIALS_KEY, {});
     const rows = [];
     readForgeMaterials().forEach((materials, id) => {
       const item = own[id];
-      if (!item || (forges[id] && forges[id].noUpload)) return;
-      const skills = (forges[id] && forges[id].skills) || {};
-      const skill = (field) => (Number.isFinite(Number(skills[field])) && skills[field] !== null && skills[field] !== undefined ? Number(skills[field]) : '');
+      const forge = forges[id] || {};
+      if (!item || forge.noUpload || (sellNoUpload && forge.purpose === 'sell')) return;
+      const skills = forge.skills || {};
+      const skill = (field) => (skills[field] !== null && skills[field] !== undefined && Number.isFinite(Number(skills[field])) ? Number(skills[field]) : '');
+      // 插件記到開爐紀錄的才知道用途；手動開的爐留空
+      const extra = { forge: () => skill('forge'), tailor: () => skill('tailor'), craft: () => skill('craft'), purpose: () => (forge.materials ? forge.purpose || 'use' : ''), nameBonus: () => (forge.nameBonus ? JSON.stringify(forge.nameBonus) : '') };
       rows.push([
         Number(id), item.type, item.quality, item.atk, item.def, item.int, item.lck, item.wgt, item.fullDur, item.fullSlots, item.recyclePrice,
         JSON.stringify(item.enchantments || null), JSON.stringify(materials), item.forger || '', item.craftedTime || '', item.name || '',
-        ...(withSkills ? [skill('forge'), skill('tailor'), skill('craft')] : []),
+        ...cloudKnownColumns(columns).map((column) => extra[column]()),
       ]);
     });
     return rows;
   }
 
-  function cloudHasSkillColumns(response) {
+  const CLOUD_EQUIPMENT_EXTRA = ['forge', 'tailor', 'craft', 'purpose', 'nameBonus'];
+
+  // 試算表新增欄位的前幾個要是插件認得的，才照順序帶（不認得的後面就不帶，試算表會留空）
+  function cloudKnownColumns(columns) {
+    const known = [];
+    for (const column of Array.isArray(columns) ? columns : []) {
+      if (!CLOUD_EQUIPMENT_EXTRA.includes(column)) break;
+      known.push(column);
+    }
+    return known;
+  }
+
+  function cloudEquipmentColumns(response) {
     const columns = response && response.columns && response.columns.equipment;
-    return Array.isArray(columns) && columns.includes('forge');
+    return Array.isArray(columns) ? columns.map(String) : [];
+  }
+
+  // 自測名稱今天的結果，每組（角色＋裝備＋配方＋名稱）一列；% 跟面板上一樣（有標準名就是換算成測名表尺度的）
+  function cloudNameTestRows() {
+    const config = loadNameTest();
+    const today = localDayKey(Date.now());
+    const percent = (value) => Math.round((Number(value) || 0) * 1000) / 10;
+    const rows = [];
+    nameTestTargets(config).forEach((target) => {
+      const targeted = { ...config, ...target, heroId: nameTestTargetHeroId(config, target) };
+      const recipeKey = recipeKeyOf(parseRecipeLoosely(targeted.recipe));
+      if (!targeted.heroId || !recipeKey) return;
+      const results = nameTestResults(targeted);
+      if (!results || !results.names.length) return;
+      const hero = forgeHeroes.find((entry) => entry.id === Number(targeted.heroId)) || {};
+      const skill = (field) => (Number.isFinite(Number(hero[field])) ? Number(hero[field]) : '');
+      const scale = results.calibration ? `換算（${results.calibration.day}）` : '自己的尺度';
+      results.names.forEach((entry) => {
+        rows.push([
+          `${today}|${targeted.heroId}|${targeted.type}|${recipeKey}|${entry.name}`, today, nameTestHeroName(targeted.heroId),
+          skill('forge'), skill('tailor'), skill('craft'), targeted.type, recipeKey, entry.name, entry.n,
+          ...entry.w.map(percent), percent(entry.w.reduce((sum, value) => sum + value, 0) / entry.w.length), scale,
+        ]);
+      });
+    });
+    return rows;
   }
 
   function parseJsonCell(text, fallback) {
@@ -23244,8 +23311,8 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     return removed;
   }
 
-  // 試算表的列：equipmentId, type, quality, atk, def, int, lck, wgt, fullDur, fullSlots, recyclePrice, enchantments, materials, forger, craftedTime, name, contributor[, forge, tailor, craft]
-  function importCloudEquipments(rows) {
+  // 試算表的列：equipmentId, type, quality, atk, def, int, lck, wgt, fullDur, fullSlots, recyclePrice, enchantments, materials, forger, craftedTime, name, contributor, 之後是 columns 列的新欄位
+  function importCloudEquipments(rows, columns = []) {
     // 沒有新的也要整理一次（更新前已經存了很多）
     if (!rows.length && cloudEquipmentsTrimChecked) return 0;
     cloudEquipmentsTrimChecked = true;
@@ -23253,7 +23320,10 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     // 自己傳上去的會再被抓回來，本機已經有了就不用存
     const own = readForgeMaterials();
     let added = 0;
-    rows.forEach(([id, type, quality, atk, def, int, lck, wgt, fullDur, fullSlots, recyclePrice, enchantments, materials, forger, craftedTime, name, contributor, forge, tailor, craft]) => {
+    rows.forEach((row) => {
+      const [id, type, quality, atk, def, int, lck, wgt, fullDur, fullSlots, recyclePrice, enchantments, materials, forger, craftedTime, name, contributor] = row;
+      const extra = Object.fromEntries(columns.map((column, index) => [column, row[17 + index]]));
+      const { forge, tailor, craft } = extra;
       const parsedMaterials = parseJsonCell(materials, null);
       if (!Array.isArray(parsedMaterials) || saved[id] || own.has(String(id))) return;
       const numbers = { atk, def, int, lck, wgt, fullDur, fullSlots, recyclePrice };
@@ -23265,6 +23335,9 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
         forger: String(forger), craftedTime: String(craftedTime), name: String(name), contributor: String(contributor),
       };
       if (forge !== undefined && forge !== '' && forge !== null) saved[id].skills = { forge: Number(forge) || 0, tailor: Number(tailor) || 0, craft: Number(craft) || 0 };
+      if (extra.purpose === 'use' || extra.purpose === 'sell') saved[id].purpose = extra.purpose;
+      const bonus = parseJsonCell(extra.nameBonus, null);
+      if (bonus && Array.isArray(bonus.w)) saved[id].nameBonus = bonus;
       added++;
     });
     const removed = trimCloudEquipments(saved);
@@ -23326,7 +23399,7 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
       const sentGrowth = new Set(saved.sentGrowth);
       const sentEquipments = new Set(saved.sentEquipments.map(String));
       const growth = cloudGrowthRows().filter((row) => !sentGrowth.has(row[0]));
-      const equipment = cloudEquipmentRows(Boolean(saved.equipmentSkills)).filter((row) => !sentEquipments.has(String(row[0])));
+      const equipment = cloudEquipmentRows(saved.equipmentColumns || [], settings.forgeSellNoUpload).filter((row) => !sentEquipments.has(String(row[0])));
       const sentPlaces = new Set(saved.sentPlaces);
       const places = cloudPlaceRows().filter((row) => !sentPlaces.has(row[0]));
       let uploaded = 0;
@@ -23339,7 +23412,7 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
           body: JSON.stringify({ contributor: cloudContributor(settings), growth: growthBatch, equipment: equipmentBatch, places: placeBatch }),
         });
         uploaded += (result.added.growth || 0) + (result.added.equipment || 0) + (result.added.places || 0);
-        if (cloudHasSkillColumns(result)) saved.equipmentSkills = true;
+        if (result.columns) saved.equipmentColumns = cloudEquipmentColumns(result);
         growthBatch.forEach((row) => sentGrowth.add(row[0]));
         equipmentBatch.forEach((row) => sentEquipments.add(String(row[0])));
         // 舊版試算表沒有地圖分頁（回應裡沒有 places），先不記成已傳，更新試算表後會補傳
@@ -23378,6 +23451,20 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
           saveCloudState(saved);
         }
       }
+      // 自測名稱：今天的結果有變（件數變多、換算更新）才重傳，試算表那列會被蓋掉
+      const nameTestRows = cloudNameTestRows();
+      const sentNameTests = saved.sentNameTests && saved.sentNameTests.day === localDayKey(Date.now()) ? saved.sentNameTests : { day: localDayKey(Date.now()), sent: {} };
+      const changedNameTests = nameTestRows.filter((row) => sentNameTests.sent[row[0]] !== JSON.stringify(row));
+      for (let start = 0; start < changedNameTests.length; start += CLOUD_BATCH_ROWS) {
+        const batch = changedNameTests.slice(start, start + CLOUD_BATCH_ROWS);
+        const result = await cloudRequest(url, { method: 'POST', body: JSON.stringify({ contributor: cloudContributor(settings), nameTests: batch }) });
+        // 舊版試算表沒有這個分頁，更新試算表後會補傳
+        if (result.added.nameTests === undefined) break;
+        uploaded += result.added.nameTests;
+        batch.forEach((row) => (sentNameTests.sent[row[0]] = JSON.stringify(row)));
+        saved.sentNameTests = sentNameTests;
+        saveCloudState(saved);
+      }
       // 以前的成長紀錄沒記上傳者，從頭重抓一次補上（同一次升級不會重算）
       if (!readJsonStorage('aijijiGrowthContributor', false)) {
         saved.growthRow = 0;
@@ -23388,8 +23475,8 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
         const page = await cloudRequest(
           `${url}?after_growth=${saved.growthRow}&after_equipment=${saved.equipmentRow}&after_places=${saved.placeRow}&after_conditions=${saved.conditionRow}&after_draws=${saved.drawRow}&after_scratches=${saved.scratchRow}`
         );
-        // 試算表更新過才有 columns；之後上傳才帶鍛造／裁縫／工藝，換回舊版就不帶
-        saved.equipmentSkills = cloudHasSkillColumns(page);
+        // 試算表更新過才有 columns；之後上傳照它的欄位帶，換回舊版就不帶
+        saved.equipmentColumns = cloudEquipmentColumns(page);
         const drawPage = page.draws || { rows: [], next: saved.drawRow };
         const scratchPage = page.scratches || { rows: [], next: saved.scratchRow };
         downloaded += importCloudDraws(drawPage.rows) + importCloudScratches(scratchPage.rows);
@@ -23397,7 +23484,7 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
         saved.scratchRow = scratchPage.next;
         const placePage = page.places || { rows: [], next: saved.placeRow };
         const conditionPage = page.conditions || { rows: [], next: saved.conditionRow };
-        downloaded += importCloudGrowth(page.growth.rows) + importCloudEquipments(page.equipment.rows) + importCloudPlaces(placePage.rows);
+        downloaded += importCloudGrowth(page.growth.rows) + importCloudEquipments(page.equipment.rows, cloudEquipmentColumns(page)) + importCloudPlaces(placePage.rows);
         rememberConditionNames(conditionPage.rows.map((row) => String(row[0]).trim()).filter(Boolean));
         saved.growthRow = page.growth.next;
         saved.equipmentRow = page.equipment.next;
