@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         愛吉吉
 // @namespace    local.auto-clicker
-// @version      7.20
+// @version      7.21
 // @description  原地狩獵，可輔助移動到目標關卡（含子區域與地形切換）；可鍛造；體力與血條低時輔助用道具補給；統計戰鬥傷害、治療、控制、擊殺
 // @match        https://myteam.swordgale.online/*
 // @grant        none
@@ -15665,6 +15665,12 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
       useTestedName(event.target.dataset.name);
     } else if (action === 'name-test-sort') {
       toggleNameTestSort(event.target.dataset.key);
+    } else if (action === 'name-test-sort-direction') {
+      // 只換表格顯示的方向；每天輔助套用的還是最高的那個
+      const config = loadNameTest();
+      config.sortLowFirst = !config.sortLowFirst;
+      saveNameTest(config);
+      renderNameTest();
     } else if (action === 'name-test-random') {
       addRandomTestNames();
     } else if (action === 'name-test-clear-names') {
@@ -22091,6 +22097,7 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     const isStat = NAME_WEIGHT_FIELDS.includes(key);
     const sameKind = keys.filter((existing) => NAME_WEIGHT_FIELDS.includes(existing) === isStat);
     config.sortKeys = key === 'reset' ? [] : keys.includes(key) ? keys.filter((existing) => existing !== key) : [...sameKind, key];
+    if (key === 'reset') config.sortLowFirst = false;
     saveNameTest(config);
     renderNameTest();
   }
@@ -22106,8 +22113,10 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
       })
       .join('');
     const current = sumStats.length ? `${sumStats.map((key) => NAME_TEST_SORTS[key][0]).join('＋')} 加總高的在上面` : nameTestSortKeys(config).map((key) => NAME_TEST_SORTS[key][0]).join(' → ');
-    return `<div class="row" style="flex-wrap:wrap;gap:3px">排序${chips}${chosen.length ? '<button data-action="name-test-sort" data-key="reset" style="flex:none;padding:0 7px">重設</button>' : ''}</div>
-      <div class="hint">目前：${escapeHtml(current)}${chosen.length ? '' : '（預設）'}；每天輔助測名套用的「第一名」也照這個排序</div>`;
+    const lowFirst = Boolean(config.sortLowFirst);
+    const direction = `<button data-action="name-test-sort-direction" title="只換表格的上下順序；每天輔助套用的還是最高的那個" style="flex:none;padding:0 7px;border-radius:10px;${lowFirst ? 'background:#fb923c;color:#1c1917;font-weight:bold' : ''}">${lowFirst ? '↑ 低的在上' : '↓ 高的在上'}</button>`;
+    return `<div class="row" style="flex-wrap:wrap;gap:3px">排序${chips}${direction}${chosen.length || lowFirst ? '<button data-action="name-test-sort" data-key="reset" style="flex:none;padding:0 7px">重設</button>' : ''}</div>
+      <div class="hint">目前：${escapeHtml(current)}${chosen.length ? '' : '（預設）'}${lowFirst ? '，<b style="color:#fb923c">低的在上面</b>（屬性全低的名稱）' : ''}；每天輔助測名套用的「第一名」也照這個排序（一律取最高的）</div>`;
   }
 
   // 每天自動測名：自動鍛造過了 00:00 還沒定名稱時叫這個。今天還沒測就開測（可每天換一批亂取的名稱），
@@ -22202,12 +22211,15 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
       return;
     }
     const percent = (value) => `${Math.round(value * 1000) / 10}`;
-    const rows = rankTestedNames(shown, settings, results);
+    const ranked = rankTestedNames(shown, settings, results);
+    // 👑 一律標最高的那個；低的在上只是把表格倒過來
+    const topName = ranked.length ? ranked[0].name : '';
+    const rows = config.sortLowFirst ? ranked.slice().reverse() : ranked;
     const sumStats = nameTestSumStats(shown);
     const sumLabel = sumStats.map((key) => NAME_TEST_SORTS[key][0]).join('＋');
     box.innerHTML = `<table class="combat"><tr><th>名稱</th><th>用途</th><th>件</th><th>攻</th><th>防</th><th>智</th><th>幸</th><th>重</th><th>耐</th><th>六圍</th><th title="${escapeHtml(weights ? weights.label : '六圍平均')}">分數</th>${sumStats.length ? `<th title="${sumLabel} 的 % 加起來">加總</th>` : ''}<th></th></tr>${rows
       .map(
-        (entry, index) => `<tr style="${index === 0 ? 'background:#16261c' : ''}"><td style="white-space:normal">${index === 0 ? '👑 ' : ''}${escapeHtml(entry.name)}${entry.sheetW ? ` <span style="color:#93c5fd" title="測名表上的六圍平均">📋表 ${percent(entry.sheetW.reduce((sum, value) => sum + value, 0) / entry.sheetW.length)}</span>` : ''}</td>
+        (entry) => `<tr style="${entry.name === topName ? 'background:#16261c' : ''}"><td style="white-space:normal">${entry.name === topName ? '👑 ' : ''}${escapeHtml(entry.name)}${entry.sheetW ? ` <span style="color:#93c5fd" title="測名表上的六圍平均">📋表 ${percent(entry.sheetW.reduce((sum, value) => sum + value, 0) / entry.sheetW.length)}</span>` : ''}</td>
           <td style="white-space:nowrap;color:${entry.usage.rank >= 700 ? '#fbbf24' : entry.usage.rank ? '#86efac' : '#78716c'}">${escapeHtml(entry.usage.label || '—')}</td><td>${entry.n}</td>
           ${entry.w.map((value) => `<td>${percent(value)}</td>`).join('')}<td>${percent(entry.six)}</td><td><b>${percent(entry.score)}</b></td>${sumStats.length ? `<td style="color:#fde047"><b>${percent(entry.sum)}</b></td>` : ''}
           <td><button data-action="name-test-use" data-name="${escapeHtml(entry.name)}" title="把${escapeHtml(config.type)}的鍛造名稱換成這個">用</button></td></tr>`
