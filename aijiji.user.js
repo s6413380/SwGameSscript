@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         愛吉吉
 // @namespace    local.auto-clicker
-// @version      7.15
+// @version      7.16
 // @description  原地狩獵，可輔助移動到目標關卡（含子區域與地形切換）；可鍛造；體力與血條低時輔助用道具補給；統計戰鬥傷害、治療、控制、擊殺
 // @match        https://myteam.swordgale.online/*
 // @grant        none
@@ -1452,7 +1452,7 @@
         <label class="row"><input data-field="forgeAutoNameEnabled" type="checkbox" style="flex:none;width:auto"> <b>每天輔助換名稱</b></label>
         <div class="row">每 ${numberInput('forgeAutoNameMinutes', 'min="1"')} 分鐘看一次測名表，分數 ≥ ${numberInput('forgeAutoNamePercent', 'min="0" max="100" step="0.5"')} % 才用</div>
         <label class="row"><input data-field="forgeAutoNameKeepOld" type="checkbox" style="flex:none;width:auto"> 還沒有新名稱就先用昨天的名稱繼續開爐</label>
-        <div class="hint">過 00:00 後測名表有過門檻的名稱就換上（沒勾上面那格時先不開新爐，等到有才開）；之後有更好的名稱也會輔助換。每個角色照自己的裝備類型和「用／賣」挑，各屬性的比重看下表</div>
+        <div class="hint">過 00:00 後測名表有過門檻的名稱就換上（沒勾上面那格時先不開新爐，等到有才開）；之後有更好的名稱也會輔助換；今天自己指定過名稱（任何地方改、自測頁「用這個」）就整天不換。每個角色照自己的裝備類型和「用／賣」挑，各屬性的比重看下表</div>
         <div data-role="name-weight-table" style="font-size:12px"></div>
       </fieldset>
       ${supplyGroupHtml(SUPPLY_GROUPS.find((group) => group.id === 'forge')).replace('<fieldset class="group">', '<fieldset class="group" data-fold="closed">')}
@@ -5248,8 +5248,8 @@
         const name = String(command.name || '').trim();
         if (!name) throw new Error('名稱是空的');
         applyForgeName(name);
-        // 當成今天手動定好名稱，自動換名稱不會再蓋掉
-        writeJsonStorage(FORGE_NAME_DAY_KEY, localDayKey(Date.now()));
+        // 當成今天手動定好名稱，輔助換名稱今天不會再蓋掉
+        markForgeNameManualToday();
         return `鍛造名稱改成「${name}」`;
       }
       case 'forge-setting': {
@@ -22241,9 +22241,8 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
   function useTestedName(name) {
     const config = loadNameTest();
     applyForgeNamesByType({ [`${config.type}|use`]: name, [`${config.type}|sell`]: name });
-    // 自動換名稱還在等測名表的話，今天的名稱就算定了
-    writeJsonStorage(FORGE_NAME_DAY_KEY, localDayKey(Date.now()));
-    forgeRunner.nameWaiting = '';
+    // 自己挑的：今天的名稱就算定了，輔助換名稱今天也不再換
+    markForgeNameManualToday();
     renderForgePlanOverview();
     wakeForgeRunner();
     setStatus(`${config.type}的鍛造名稱換成「${name}」`);
@@ -27070,6 +27069,7 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     if (trimmed) {
       plan.name = trimmed;
       plan.nameManual = true;
+      markForgeNameManualToday();
     } else {
       delete plan.name;
       delete plan.nameManual;
@@ -27095,6 +27095,7 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     const settings = readSettingsFromPanel();
     const plans = forgeByApiPlans(settings);
     const heroIds = forgeByApiHeroIds(settings).filter((heroId) => forgeApiPlan(settings, heroId).type === type);
+    if (lock) markForgeNameManualToday();
     heroIds.forEach((heroId) => {
       const plan = { ...(plans[heroId] || {}), name: trimmed };
       if (lock) plan.nameManual = true;
@@ -27151,7 +27152,7 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     const plan = forgeApiPlan(settings, heroId);
     plans[heroId] = { ...(plans[heroId] || {}), purpose: forgePurposeOf(purpose) };
     let text = `改成做來${FORGE_PURPOSES[forgePurposeOf(purpose)]}`;
-    if (!nameLockedByUser(plans[heroId]) && settings.forgeAutoNameEnabled && readJsonStorage(FORGE_NAME_DAY_KEY, '') === localDayKey(Date.now())) {
+    if (!nameLockedByUser(plans[heroId]) && !forgeNameManualToday() && settings.forgeAutoNameEnabled && readJsonStorage(FORGE_NAME_DAY_KEY, '') === localDayKey(Date.now())) {
       const best = todayNamesForType(settings, plan.type, purpose)[0];
       if (best && best.score * 100 >= settings.forgeAutoNamePercent) {
         plans[heroId].name = best.name;
@@ -27551,6 +27552,19 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
   }
   // 名稱是哪一天定的（自動換上或手動改名稱）；存起來，重開腳本、重整頁面後才知道今天的名稱定了沒
   const FORGE_NAME_DAY_KEY = 'aijijiForgeNameDay';
+  // 今天自己指定過名稱（任何地方改、遠端改、自測頁「用這個」）的日期；這天輔助換名稱整天不動任何名稱
+  const FORGE_NAME_MANUAL_DAY_KEY = 'aijijiForgeNameManualDay';
+
+  function markForgeNameManualToday() {
+    const today = localDayKey(Date.now());
+    writeJsonStorage(FORGE_NAME_DAY_KEY, today);
+    writeJsonStorage(FORGE_NAME_MANUAL_DAY_KEY, today);
+    forgeRunner.nameWaiting = '';
+  }
+
+  function forgeNameManualToday() {
+    return readJsonStorage(FORGE_NAME_MANUAL_DAY_KEY, '') === localDayKey(Date.now());
+  }
   // 分數只高一點點不換，免得樣本數變動時兩個名稱換來換去
   const FORGE_NAME_UPGRADE_MARGIN = 0.005;
   // 遊戲回錯誤或連線失敗時重試幾次才停（例如伺服器偶爾 502、掛機剛好同時動到同一個角色）
@@ -27643,11 +27657,12 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
   }
 
   // 過了 00:00 定好今天的名稱以後，測名表還會有人一直補新名稱；每隔幾分鐘看一次，
-  // 每個佇列角色照自己的裝備類型比：今天有分數更高（多 0.5% 以上）又過門檻的名稱就蓋過去，不管原本是自動還是手動填的
+  // 每個佇列角色照自己的裝備類型比：今天有分數更高（多 0.5% 以上）又過門檻的名稱就換上；今天自己指定過名稱就整天不換
   async function upgradeTodayForgeName(settings) {
     if (Date.now() < (forgeRunner.nameUpgradeAt || 0)) return;
     forgeRunner.nameUpgradeAt = Date.now() + settings.forgeAutoNameMinutes * 60000;
     if (readJsonStorage(FORGE_NAME_DAY_KEY, '') !== localDayKey(Date.now())) return;
+    if (forgeNameManualToday()) return;
     try {
       await refreshNameWeights(true);
     } catch {
@@ -31085,7 +31100,7 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
       sharedSettings.checkedAt = 0;
     }
     if (event.isTrusted && (event.target.dataset.field === 'forgeRecipeName' || event.target.dataset.forgePlan === 'name')) {
-      writeJsonStorage(FORGE_NAME_DAY_KEY, localDayKey(Date.now()));
+      markForgeNameManualToday();
     }
     // 改數量就當作要用這個材料
     if (event.target.dataset.recipeQty !== undefined) {
