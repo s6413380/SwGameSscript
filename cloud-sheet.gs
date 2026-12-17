@@ -163,45 +163,50 @@ function cellTime(value) {
   return isFinite(parsed) ? parsed : NaN;
 }
 
-// 時間比 cutoff 早的列刪掉；看不懂時間的列留著。留下的列先抄到最後面，再一次刪掉前面整段（比一列一列刪快很多）
+// 時間比 cutoff 早的列刪掉；看不懂時間的列留著。
+// 讀資料不鎖（插件一直在上傳，鎖住太久會互卡）；只有最後「抄到後面＋刪前面整段」才鎖。
+// 讀完之後別人新傳上來的列接在最後面，不在刪除範圍內，會留著
 function pruneSheet(name, timeColumn, cutoff) {
+  const sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(name);
+  if (!sheet) throw new Error('找不到分頁 ' + name);
+  const last = sheet.getLastRow();
+  if (last < 2) return '沒有資料';
+  const width = sheet.getLastColumn();
+  const times = sheet.getRange(2, timeColumn, last - 1, 1).getValues();
+  const keep = [];
+  times.forEach((row, index) => {
+    const time = cellTime(row[0]);
+    if (!(time < cutoff)) keep.push(index + 2);
+  });
+  const removed = last - 1 - keep.length;
+  if (!removed) return '沒有要刪的';
+  // 留下的列多半連在最後面：連續的一段一起讀
+  const kept = [];
+  let start = 0;
+  while (start < keep.length) {
+    let end = start;
+    while (end + 1 < keep.length && keep[end + 1] === keep[end] + 1) end++;
+    sheet.getRange(keep[start], 1, end - start + 1, width).getValues().forEach((row) => kept.push(row));
+    start = end + 1;
+  }
+  const formats = kept.map((row) => row.map((value) => (typeof value === 'number' ? 'General' : '@')));
   const lock = LockService.getScriptLock();
-  lock.waitLock(30000);
+  // 上傳一次可能要十幾秒，等久一點；整個執行最多 6 分鐘
+  lock.waitLock(150000);
   try {
-    const sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(name);
-    if (!sheet) throw new Error('找不到分頁 ' + name);
-    const last = sheet.getLastRow();
-    if (last < 2) return '沒有資料';
-    const width = sheet.getLastColumn();
-    const times = sheet.getRange(2, timeColumn, last - 1, 1).getValues();
-    const keep = [];
-    times.forEach((row, index) => {
-      const time = cellTime(row[0]);
-      if (!(time < cutoff)) keep.push(index + 2);
-    });
-    const removed = last - 1 - keep.length;
-    if (!removed) return '沒有要刪的';
-    // 留下的列多半連在最後面：連續的一段一起讀
-    const kept = [];
-    let start = 0;
-    while (start < keep.length) {
-      let end = start;
-      while (end + 1 < keep.length && keep[end + 1] === keep[end] + 1) end++;
-      sheet.getRange(keep[start], 1, end - start + 1, width).getValues().forEach((row) => kept.push(row));
-      start = end + 1;
-    }
-    const formats = kept.map((row) => row.map((value) => (typeof value === 'number' ? 'General' : '@')));
-    sheet.insertRowsAfter(last, Math.max(1, kept.length));
+    const now = sheet.getLastRow();
+    sheet.insertRowsAfter(now, Math.max(1, kept.length));
     if (kept.length) {
-      const range = sheet.getRange(last + 1, 1, kept.length, width);
+      const range = sheet.getRange(now + 1, 1, kept.length, width);
       range.setNumberFormats(formats);
       range.setValues(kept);
     }
     sheet.deleteRows(2, last - 1);
-    const text = name + '：刪掉 ' + removed + ' 列，留下 ' + kept.length + ' 列';
-    Logger.log(text);
-    return text;
+    SpreadsheetApp.flush();
   } finally {
     lock.releaseLock();
   }
+  const text = name + '：刪掉 ' + removed + ' 列，留下 ' + kept.length + ' 列';
+  Logger.log(text);
+  return text;
 }
