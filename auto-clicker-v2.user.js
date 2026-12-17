@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         愛吉吉
 // @namespace    local.auto-clicker
-// @version      7.17
+// @version      7.18
 // @description  原地狩獵，可輔助移動到目標關卡（含子區域與地形切換）；可鍛造；體力與血條低時輔助用道具補給；統計戰鬥傷害、治療、控制、擊殺
 // @match        https://myteam.swordgale.online/*
 // @grant        none
@@ -23177,19 +23177,28 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
   }
 
   // 只傳自己鍛造、有材料紀錄的；別人的是從雲端下載來的，不再傳回去
-  function cloudEquipmentRows() {
+  // withSkills：試算表已經更新成有 forge/tailor/craft 欄（舊版收到多的欄位會整列丟掉）
+  function cloudEquipmentRows(withSkills = false) {
     const own = readJsonStorage(FORGED_EQUIPMENTS_KEY, {});
     const forges = readJsonStorage(OWN_FORGE_MATERIALS_KEY, {});
     const rows = [];
     readForgeMaterials().forEach((materials, id) => {
       const item = own[id];
       if (!item || (forges[id] && forges[id].noUpload)) return;
+      const skills = (forges[id] && forges[id].skills) || {};
+      const skill = (field) => (Number.isFinite(Number(skills[field])) && skills[field] !== null && skills[field] !== undefined ? Number(skills[field]) : '');
       rows.push([
         Number(id), item.type, item.quality, item.atk, item.def, item.int, item.lck, item.wgt, item.fullDur, item.fullSlots, item.recyclePrice,
         JSON.stringify(item.enchantments || null), JSON.stringify(materials), item.forger || '', item.craftedTime || '', item.name || '',
+        ...(withSkills ? [skill('forge'), skill('tailor'), skill('craft')] : []),
       ]);
     });
     return rows;
+  }
+
+  function cloudHasSkillColumns(response) {
+    const columns = response && response.columns && response.columns.equipment;
+    return Array.isArray(columns) && columns.includes('forge');
   }
 
   function parseJsonCell(text, fallback) {
@@ -23235,7 +23244,7 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     return removed;
   }
 
-  // 試算表的列：equipmentId, type, quality, atk, def, int, lck, wgt, fullDur, fullSlots, recyclePrice, enchantments, materials, forger, craftedTime, name, contributor
+  // 試算表的列：equipmentId, type, quality, atk, def, int, lck, wgt, fullDur, fullSlots, recyclePrice, enchantments, materials, forger, craftedTime, name, contributor[, forge, tailor, craft]
   function importCloudEquipments(rows) {
     // 沒有新的也要整理一次（更新前已經存了很多）
     if (!rows.length && cloudEquipmentsTrimChecked) return 0;
@@ -23244,7 +23253,7 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     // 自己傳上去的會再被抓回來，本機已經有了就不用存
     const own = readForgeMaterials();
     let added = 0;
-    rows.forEach(([id, type, quality, atk, def, int, lck, wgt, fullDur, fullSlots, recyclePrice, enchantments, materials, forger, craftedTime, name, contributor]) => {
+    rows.forEach(([id, type, quality, atk, def, int, lck, wgt, fullDur, fullSlots, recyclePrice, enchantments, materials, forger, craftedTime, name, contributor, forge, tailor, craft]) => {
       const parsedMaterials = parseJsonCell(materials, null);
       if (!Array.isArray(parsedMaterials) || saved[id] || own.has(String(id))) return;
       const numbers = { atk, def, int, lck, wgt, fullDur, fullSlots, recyclePrice };
@@ -23255,6 +23264,7 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
         materials: parsedMaterials.map(([name, quantity]) => [String(name), Number(quantity) || 0]),
         forger: String(forger), craftedTime: String(craftedTime), name: String(name), contributor: String(contributor),
       };
+      if (forge !== undefined && forge !== '' && forge !== null) saved[id].skills = { forge: Number(forge) || 0, tailor: Number(tailor) || 0, craft: Number(craft) || 0 };
       added++;
     });
     const removed = trimCloudEquipments(saved);
@@ -23316,7 +23326,7 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
       const sentGrowth = new Set(saved.sentGrowth);
       const sentEquipments = new Set(saved.sentEquipments.map(String));
       const growth = cloudGrowthRows().filter((row) => !sentGrowth.has(row[0]));
-      const equipment = cloudEquipmentRows().filter((row) => !sentEquipments.has(String(row[0])));
+      const equipment = cloudEquipmentRows(Boolean(saved.equipmentSkills)).filter((row) => !sentEquipments.has(String(row[0])));
       const sentPlaces = new Set(saved.sentPlaces);
       const places = cloudPlaceRows().filter((row) => !sentPlaces.has(row[0]));
       let uploaded = 0;
@@ -23329,6 +23339,7 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
           body: JSON.stringify({ contributor: cloudContributor(settings), growth: growthBatch, equipment: equipmentBatch, places: placeBatch }),
         });
         uploaded += (result.added.growth || 0) + (result.added.equipment || 0) + (result.added.places || 0);
+        if (cloudHasSkillColumns(result)) saved.equipmentSkills = true;
         growthBatch.forEach((row) => sentGrowth.add(row[0]));
         equipmentBatch.forEach((row) => sentEquipments.add(String(row[0])));
         // 舊版試算表沒有地圖分頁（回應裡沒有 places），先不記成已傳，更新試算表後會補傳
@@ -23377,6 +23388,8 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
         const page = await cloudRequest(
           `${url}?after_growth=${saved.growthRow}&after_equipment=${saved.equipmentRow}&after_places=${saved.placeRow}&after_conditions=${saved.conditionRow}&after_draws=${saved.drawRow}&after_scratches=${saved.scratchRow}`
         );
+        // 試算表更新過才有 columns；之後上傳才帶鍛造／裁縫／工藝，換回舊版就不帶
+        saved.equipmentSkills = cloudHasSkillColumns(page);
         const drawPage = page.draws || { rows: [], next: saved.drawRow };
         const scratchPage = page.scratches || { rows: [], next: saved.scratchRow };
         downloaded += importCloudDraws(drawPage.rows) + importCloudScratches(scratchPage.rows);
