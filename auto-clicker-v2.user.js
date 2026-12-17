@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         愛吉吉
 // @namespace    local.auto-clicker
-// @version      7.21
+// @version      7.22
 // @description  原地狩獵，可輔助移動到目標關卡（含子區域與地形切換）；可鍛造；體力與血條低時輔助用道具補給；統計戰鬥傷害、治療、控制、擊殺
 // @match        https://myteam.swordgale.online/*
 // @grant        none
@@ -22156,7 +22156,7 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     const text = ready.map((pick) => `${pick.type}${pick.purpose === 'sell' ? '（賣）' : ''}「${pick.best.name}」${pick.best.source === 'own' ? '自測' : '測名表'}`).join('、');
     const missing = picks.filter((pick) => !pick.best).map((pick) => pick.type);
     forgeLog(`自測名稱完成，換成 ${text}${missing.length ? `；${missing.join('、')}沒有名稱可挑，維持原本的` : ''}，繼續鍛造`);
-    showToast(`自測名稱完成：${text}`);
+    showToast(`自測名稱完成：${text}`, { silent: true });
   }
 
   // 「盔甲 3/8・盾牌 0/8（測名表已有）」
@@ -27871,7 +27871,7 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     renderForgePlanOverview();
     const text = [...texts].join('、');
     forgeLog(`測名表有更好的名稱：${text}`);
-    showToast(`鍛造名稱換成更好的：${text}`);
+    showToast(`鍛造名稱換成更好的：${text}`, { silent: true });
   }
 
   // 同樣的原因只提醒一次，換了原因（例如另一個角色也沒材料了）才再提醒
