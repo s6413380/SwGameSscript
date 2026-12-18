@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         愛吉吉
 // @namespace    local.auto-clicker
-// @version      7.28
+// @version      7.29
 // @description  原地狩獵，可輔助移動到目標關卡（含子區域與地形切換）；可鍛造；體力與血條低時輔助用道具補給；統計戰鬥傷害、治療、控制、擊殺
 // @match        https://myteam.swordgale.online/*
 // @grant        none
@@ -238,6 +238,8 @@
   // 這個瀏覽器登入過的帳號名稱：裝備的「鍛造玩家」不是這些人，就不是在這裡鍛造的
   // （市場買來的、別人送的，鍛造英雄常常跟自己的角色同名，例如都是卡片預設名稱）。rememberProfile 很早就會用到，放前面
   const OWN_NICKNAMES_KEY = 'aijijiOwnNicknames';
+  // 開爐時沒記到的成品事後補配方：做好後超過這麼久才收的不補（裝備清單讀到就會跑，放前面免得載入中用到還沒宣告）
+  const FORGE_RESTORE_LATE_MINUTES = 30;
   // 紀錄分開存：鍛造、挖礦一直在寫，混在一起狩獵為什麼停住的那行很快就被擠掉
   const LOG_CHANNELS = [['all', '全部'], ['hunt', '狩獵'], ['forge', '鍛造'], ['mine', '挖礦'], ['other', '其他']];
   // 每個角色的道具介面各有自己的 X，所以 X 也是每條各設
@@ -19431,11 +19433,11 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
       .sort((first, second) => first.startedAt - second.startedAt);
     if (!log.length) return;
     const known = readForgeMaterials();
+    const saved = readJsonStorage(OWN_FORGE_MATERIALS_KEY, {});
     const lost = equipments.filter(
-      (item) => item && item.crafterHeroName && craftedHere(item) && !known.has(String(item.id)) && Date.parse(item.craftedTime) >= log[0].startedAt - 60000
+      (item) => item && item.crafterHeroName && craftedHere(item) && !known.has(String(item.id)) && !saved[item.id] && Date.parse(item.craftedTime) >= log[0].startedAt - 60000
     );
     if (!lost.length) return;
-    const saved = readJsonStorage(OWN_FORGE_MATERIALS_KEY, {});
     const heroNames = new Map(forgeHeroes.map((hero) => [Number(hero.id), hero.name]));
     const nextStarts = new Map();
     const lastOfHero = new Map();
@@ -19444,7 +19446,11 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
       if (lastOfHero.has(heroId)) nextStarts.set(lastOfHero.get(heroId), entry.startedAt);
       lastOfHero.set(heroId, entry);
     });
-    const inForge = (entry, time) => time >= entry.startedAt - 60000 && time <= (nextStarts.get(entry) ?? Infinity) + 60000;
+    // 只到「下一次開爐」為止不夠：中間那爐在別的地方開（手機、別的瀏覽器）沒記到時，那件會被當成前一爐，配方整個錯。
+    // 也要在這爐自己做好之後不久就收（自動鍛造做好就收）；收很晚的寧可不補
+    const inForge = (entry, time) =>
+      time >= entry.startedAt - 60000 &&
+      time <= Math.min((nextStarts.get(entry) ?? Infinity) + 60000, entry.startedAt + ((Number(entry.minutes) || 0) + FORGE_RESTORE_LATE_MINUTES) * 60000);
     const taken = (entry) =>
       Object.values(saved).some((item) => Number(item.heroId) === Number(entry.heroId) && recipeKeyOf(item.materials) === recipeKeyOf(entry.materials) && inForge(entry, Date.parse(item.time)));
     let changed = false;
@@ -19466,6 +19472,7 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
         materials: forge.materials,
         time: equipment.craftedTime,
         heroId: Number(forge.heroId),
+        restored: true,
         ...(forge.by ? { by: forge.by } : {}),
         ...(forge.skills ? { skills: forge.skills } : {}),
         ...(forge.noUpload || forgeNoUploadNow() ? { noUpload: true } : {}),
@@ -19833,18 +19840,20 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
 
   function readForgeMaterialsUntimed() {
     const byEquipment = new Map();
+    const dropped = new Set();
     [OWN_FORGE_MATERIALS_KEY, 'sgoBase.forgeMaterials'].forEach((key) => {
       const saved = readJsonStorage(key, {});
       if (!saved || typeof saved !== 'object') return;
       Object.entries(saved).forEach(([id, entry]) => {
-        if (byEquipment.has(String(id)) || !entry || !Array.isArray(entry.materials)) return;
+        if (key === OWN_FORGE_MATERIALS_KEY && entry && entry.dropped) dropped.add(String(id));
+        if (dropped.has(String(id)) || byEquipment.has(String(id)) || !entry || !Array.isArray(entry.materials)) return;
         byEquipment.set(String(id), entry.materials.map(([name, quantity]) => [String(name), Number(quantity) || 0]));
       });
     });
     const log = readJsonStorage('sgoEquipToolsForgeLog', []);
     if (Array.isArray(log)) {
       log.forEach((entry) => {
-        if (!entry || !entry.equipmentId || !Array.isArray(entry.materials) || byEquipment.has(String(entry.equipmentId))) return;
+        if (!entry || !entry.equipmentId || !Array.isArray(entry.materials) || byEquipment.has(String(entry.equipmentId)) || dropped.has(String(entry.equipmentId))) return;
         byEquipment.set(String(entry.equipmentId), entry.materials.map((item) => [String(item.name), Number(item.qty ?? item.quantity) || 0]));
       });
     }
@@ -24975,7 +24984,16 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
   function forgeDetailLines(equipment) {
     const lines = [];
     const materials = readForgeMaterials().get(String(equipment.id));
-    lines.push(`鍛造材料：${materials ? materials.map(([name, quantity]) => `${name}×${quantity}`).join('、') : '沒有紀錄（裝插件以前做的，或在別的瀏覽器鍛造的）'}`);
+    const record = readJsonStorage(OWN_FORGE_MATERIALS_KEY, {})[equipment.id] || {};
+    lines.push(
+      `鍛造材料：${
+        materials
+          ? `${materials.map(([name, quantity]) => `${name}×${quantity}`).join('、')}${record.restored ? '（開爐時沒記到，事後照鍛造時間補的）' : ''}`
+          : record.dropped
+            ? '你標過配方不對，已不顯示'
+            : '沒有紀錄（裝插件以前做的，或在別的瀏覽器鍛造的）'
+      }`
+    );
     if (equipment.craftedTime) lines.push(`鍛造時間：${formatLocalTime(equipment.craftedTime)}`);
     const skills = (readJsonStorage(OWN_FORGE_MATERIALS_KEY, {})[equipment.id] || {}).skills;
     if (skills) lines.push(`鍛造師當時：鍛 ${skills.forge ?? '?'}／裁 ${skills.tailor ?? '?'}／工 ${skills.craft ?? '?'}`);
@@ -25158,6 +25176,21 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
   }, true);
 
   document.addEventListener('click', (event) => {
+    const button = event.target.closest && event.target.closest('[data-forge-record-drop]');
+    if (!button) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const id = button.dataset.forgeRecordDrop;
+    if (!confirm('刪掉這件的鍛造材料紀錄？之後顯示「沒有紀錄」，也不會再上傳或拿去統計')) return;
+    const saved = readJsonStorage(OWN_FORGE_MATERIALS_KEY, {});
+    // 留一個標記，不然下次讀裝備清單又會照時間補回同一個錯的配方
+    saved[id] = { dropped: true, time: new Date().toISOString() };
+    writeJsonStorage(OWN_FORGE_MATERIALS_KEY, saved);
+    showToast('已刪掉這件的鍛造材料紀錄');
+    enhanceEquipmentDetails();
+  }, true);
+
+  document.addEventListener('click', (event) => {
     const button = event.target.closest && event.target.closest('[data-equip-no-auto]');
     if (!button) return;
     event.preventDefault();
@@ -25281,6 +25314,9 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
         ` <button type="button" data-equip-no-auto="${equipment.id}" style="margin-top:6px;padding:3px 10px;border-radius:4px;border:1px solid ${isBlocked ? '#ef4444' : '#57534e'};background:${isBlocked ? '#7f1d1d' : '#292524'};color:${isBlocked ? '#fecaca' : '#d6d3d1'};font-size:13px;cursor:pointer">${
           isBlocked ? '🚫 已保留（點一下取消）' : '🚫 保留'
         }</button>` +
+        (showForge && readForgeMaterials().has(String(equipment.id))
+          ? ` <button type="button" data-forge-record-drop="${equipment.id}" title="這件記到的鍛造材料跟你實際放的不一樣：刪掉這筆，不再顯示、不再上傳" style="margin-top:6px;padding:3px 10px;border-radius:4px;border:1px solid #57534e;background:#292524;color:#d6d3d1;font-size:13px;cursor:pointer">✖ 配方不對</button>`
+          : '') +
         (isLocked
           ? ''
           : ` <button type="button" data-equip-sell-mark="${equipment.id}" style="margin-top:6px;padding:3px 10px;border-radius:4px;border:1px solid ${isForSale ? '#22c55e' : '#57534e'};background:${isForSale ? '#14532d' : '#292524'};color:${isForSale ? '#bbf7d0' : '#d6d3d1'};font-size:13px;cursor:pointer">${
