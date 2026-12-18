@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         愛吉吉
 // @namespace    local.auto-clicker
-// @version      7.24
+// @version      7.25
 // @description  原地狩獵，可輔助移動到目標關卡（含子區域與地形切換）；可鍛造；體力與血條低時輔助用道具補給；統計戰鬥傷害、治療、控制、擊殺
 // @match        https://myteam.swordgale.online/*
 // @grant        none
@@ -29431,7 +29431,8 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
   async function reparkForemen(settings, foremen, data, opened, site, done) {
     const reparked = [];
     for (const foreman of foremen) {
-      if (foremanParkSite(settings, foreman.id) !== site) continue;
+      // 測名中的工頭收完不回去駐守，留給測名
+      if (foremanParkSite(settings, foreman.id) !== site || foremanNameTesting(foreman)) continue;
       try {
         if (await sendForeman(settings, foreman, data, opened, site, true)) reparked.push(foreman);
       } catch (error) {
@@ -30342,7 +30343,20 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
   async function parkForeman(settings, foreman, data, opened, waits) {
     if (!foreman) return [];
     // 平時在測名：沒事時留給測名開爐，不去修練、駐守
-    if (foremanNameTesting(foreman) && !foremanParked(data, foreman)) return [];
+    if (foremanNameTesting(foreman)) {
+      if (!foremanParked(data, foreman)) return [];
+      // 平時駐守的工頭開始測名：滿 3 分鐘就從駐守的地點收回來給測名用（不然收礦時會一直被派回去駐守）
+      if (!canCompleteNow(foreman, Date.now())) return [];
+      const record = foremanRecord(data, foreman);
+      try {
+        await collectForeman(settings, foreman, data, opened);
+      } catch (error) {
+        if (error.captchaRequired) throw error;
+        return [`工頭 ${foreman.name} 要測名但收不回來：${error.message}`];
+      }
+      wakeNameTestForForeman();
+      return [`工頭 ${foreman.name} 要測名，先從${MINING_SITES[record.site] || ''}收回來`];
+    }
     const site = foremanParkSite(settings, foreman.id);
     try {
       // 掛機中的先看要不要收回來：掛太久、或改了平時的地點
