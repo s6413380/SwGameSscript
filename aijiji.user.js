@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         愛吉吉
 // @namespace    local.auto-clicker
-// @version      7.22
+// @version      7.23
 // @description  原地狩獵，可輔助移動到目標關卡（含子區域與地形切換）；可鍛造；體力與血條低時輔助用道具補給；統計戰鬥傷害、治療、控制、擊殺
 // @match        https://myteam.swordgale.online/*
 // @grant        none
@@ -194,6 +194,7 @@
     ['forgerCompare', '鍛造師比較'],
     ['nameTest', '自測名稱'],
     ['alloyTest', '合金測試'],
+    ['recipeLab', '配方研究'],
     ['combat', '戰鬥'],
     ['huntStats', '樓層'],
     ['income', '收益'],
@@ -213,11 +214,11 @@
     ['players', '查玩家'],
   ];
   // 輔助模式收起來的分頁：都是自動化才用得到的
-  const ASSIST_HIDDEN_TABS = ['main', 'move', 'train', 'bossLoop', 'forge', 'nameTest', 'alloyTest', 'mining', 'practice', 'pick', 'transfer', 'cardBuy', 'api'];
+  const ASSIST_HIDDEN_TABS = ['main', 'move', 'train', 'bossLoop', 'forge', 'nameTest', 'alloyTest', 'recipeLab', 'mining', 'practice', 'pick', 'transfer', 'cardBuy', 'api'];
   // 分頁太多，先選大類再選分頁；大類裡記住上次看的分頁
   const TAB_GROUPS = [
     ['hunt', '打怪', ['main', 'health', 'resource', 'move', 'equip', 'train', 'bossLoop', 'pause']],
-    ['forging', '鍛造', ['forge', 'recipe', 'material', 'forgerCompare', 'nameTest', 'alloyTest', 'mining', 'practice']],
+    ['forging', '鍛造', ['forge', 'recipe', 'material', 'forgerCompare', 'nameTest', 'alloyTest', 'recipeLab', 'mining', 'practice']],
     ['stats', '統計', ['income', 'combat', 'huntStats', 'loot', 'growth', 'draw', 'scratch', 'sales']],
     ['other', '其他', ['pick', 'transfer', 'cardBuy', 'players', 'alert', 'cloud', 'log', 'api', 'backup']],
   ];
@@ -1842,6 +1843,21 @@
       </fieldset>
     </div>
 
+    <div data-tab="recipeLab">
+      <div class="hint">跟別的 AI 一起研究配方：按「複製格式說明給 AI」貼給它，它回一份配方清單；貼到下面按「匯入清單」，輔助用同一個角色、同一個名稱照清單每組做幾件（輪流做），做好後匯出材料和成品數值再貼回給它分析</div>
+      <div class="row"><button data-action="recipe-lab-guide" style="font-weight:bold">複製格式說明給 AI</button><span class="hint" style="margin:0">（含目前庫存、素材表、角色技能）</span></div>
+      <div class="row">角色<select data-recipe-lab="heroId" style="flex:1;min-width:0;padding:3px;color:#fff;background:#2a2a30;border:1px solid #44444c;border-radius:5px"></select></div>
+      <div class="row">名稱<input data-recipe-lab="name" placeholder="整批用同一個名稱，例：配方研究" style="flex:1;min-width:0"></div>
+      <textarea data-role="recipe-lab-input" rows="5" placeholder="貼上 AI 給的配方清單（JSON，或一行一組：A1 | 單手劍 | 鐵×14、銅×2 | 2）" style="width:100%;box-sizing:border-box;color:#fff;background:#2a2a30;border:1px solid #44444c;border-radius:5px"></textarea>
+      <div class="row"><button data-action="recipe-lab-import">匯入清單</button><button data-action="recipe-lab-import-file">從檔案匯入</button><input data-role="recipe-lab-file" type="file" accept=".json,.txt,.csv,.tsv,application/json,text/plain" style="display:none"></div>
+      <div class="row"><button data-action="recipe-lab-start" style="font-weight:bold">開始</button><button data-action="recipe-lab-stop">停止</button><button data-action="recipe-lab-refresh">讀取裝備並更新結果</button></div>
+      <div class="row"><button data-action="recipe-lab-copy" title="整份結果 JSON 複製到剪貼簿，直接貼給 AI">複製結果給 AI</button><button data-action="recipe-lab-export-json">下載 JSON</button><button data-action="recipe-lab-export-xlsx">下載 Excel</button></div>
+      <textarea data-role="recipe-lab-export" rows="4" readonly style="display:none;width:100%;box-sizing:border-box;color:#fff;background:#2a2a30;border:1px solid #44444c;border-radius:5px"></textarea>
+      <div data-role="recipe-lab-status" class="hint"></div>
+      <div data-role="recipe-lab-tasks" style="font-size:12px;max-height:420px;overflow:auto"></div>
+      <div class="row"><button data-action="recipe-lab-reset" title="清單留著，開爐和成品紀錄清掉，從頭再做">清掉進度</button></div>
+    </div>
+
     <div data-tab="mining">
       <div class="row"><button data-action="mining-start" style="font-weight:bold">開始挖礦</button><button data-action="mining-stop">停止挖礦</button><button data-action="mining-refresh">重新讀取</button></div>
       <div class="row">立即收礦 <select data-role="mining-collect-site" style="flex:1;min-width:0;padding:3px;color:#fff;background:#2a2a30;border:1px solid #44444c;border-radius:5px"><option value="0">全部地點</option><option value="1">砂石場</option><option value="2">森林區</option><option value="3">鐵礦山</option><option value="4">阿嬤寶山</option></select>
@@ -2617,6 +2633,13 @@
         .then(() => activeTab === 'alloyTest' && renderAlloyTest())
         .catch(() => {});
       if (Date.now() - mineStockAt > MINE_STOCK_FRESH_MILLISECONDS) refreshMineStock().then(() => activeTab === 'alloyTest' && renderAlloyTest()).catch(() => {});
+    }
+    if (tabId === 'recipeLab') {
+      renderRecipeLab();
+      refreshForgeHeroes()
+        .then(() => activeTab === 'recipeLab' && renderRecipeLab())
+        .catch(() => {});
+      if (Date.now() - mineStockAt > MINE_STOCK_FRESH_MILLISECONDS) refreshMineStock().then(() => activeTab === 'recipeLab' && renderRecipeLab()).catch(() => {});
     }
     if (tabId === 'recipe') {
       renderRecipes();
@@ -3629,6 +3652,7 @@
       practiceRunner.running ? 'practice' : '',
       nameTestRunner.running ? 'nameTest' : '',
       alloyTestRunner.running ? 'alloyTest' : '',
+      recipeLabRunner.running ? 'recipeLab' : '',
     ]
       .filter(Boolean)
       .join(',');
@@ -3803,7 +3827,7 @@
     if (!autoUpdate.pendingVersion || forgeRunner.captchaWaiting) return false;
     // 換裝脫下了還沒穿上，這時重整會讓角色空手；等穿好，下一步（scheduleNext）會再來重整
     if (emptiedEquipSlots.size) return false;
-    if (nameTestRunner.ticking || alloyTestRunner.ticking) return false;
+    if (nameTestRunner.ticking || alloyTestRunner.ticking || recipeLabRunner.ticking) return false;
     if (!state.running && (state.verifyResumeMode !== null || dashboard.alert)) return false;
     // 自動鍛造照跑不影響：舊版繼續鍛造，等人閒下來再更新（重整後會自動接著鍛造）
     if (!state.running && manualPlayActive()) return false;
@@ -8732,9 +8756,10 @@
     if (modes.includes('practice')) startPracticeRunner();
     if (modes.includes('nameTest')) startNameTest(false);
     if (modes.includes('alloyTest')) startAlloyTest(false);
+    if (modes.includes('recipeLab')) startRecipeLab(false);
   }
 
-  const modesText = (modes) => modes.map((mode) => ({ hunt: '打怪', forge: '鍛造', mine: '挖礦', practice: '修練', nameTest: '測名', alloyTest: '合金測試' })[mode] || mode).join('、');
+  const modesText = (modes) => modes.map((mode) => ({ hunt: '打怪', forge: '鍛造', mine: '挖礦', practice: '修練', nameTest: '測名', alloyTest: '合金測試', recipeLab: '配方研究' })[mode] || mode).join('、');
 
   function accountNameOfToken(token) {
     const account = matchAccount(loadAccounts(), token);
@@ -8758,6 +8783,7 @@
     stopPracticeRunner(message);
     if (nameTestRunner.running) stopNameTest(message);
     if (alloyTestRunner.running) stopAlloyTest(message);
+    if (recipeLabRunner.running) stopRecipeLab(message);
     accountGuard.paused = true;
     accountGuard.name = name;
     gameToken = '';
@@ -15645,6 +15671,26 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     } else if (action === 'alloy-test-clear-additives') {
       saveAlloyTest({ ...readAlloyTestForm(), additives: '' });
       renderAlloyTest();
+    } else if (action === 'recipe-lab-guide') {
+      copyRecipeLabGuide();
+    } else if (action === 'recipe-lab-import') {
+      importRecipeLab(panel.querySelector('[data-role="recipe-lab-input"]').value);
+    } else if (action === 'recipe-lab-import-file') {
+      panel.querySelector('[data-role="recipe-lab-file"]').click();
+    } else if (action === 'recipe-lab-start') {
+      startRecipeLab();
+    } else if (action === 'recipe-lab-stop') {
+      stopRecipeLab();
+    } else if (action === 'recipe-lab-refresh') {
+      refreshRecipeLab();
+    } else if (action === 'recipe-lab-copy') {
+      exportRecipeLab('copy');
+    } else if (action === 'recipe-lab-export-json') {
+      exportRecipeLab('json');
+    } else if (action === 'recipe-lab-export-xlsx') {
+      exportRecipeLab('xlsx');
+    } else if (action === 'recipe-lab-reset') {
+      resetRecipeLab();
     } else if (action === 'name-test-start') {
       startNameTest();
     } else if (action === 'name-test-stop') {
@@ -22543,7 +22589,11 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
   }
 
   function forgeTestingHeroIds() {
-    return [...(nameTestRunner.running ? nameTestHeroIds(loadNameTest()) : []), alloyTestRunner.running ? Number(loadAlloyTest().heroId) : 0].filter(Boolean);
+    return [
+      ...(nameTestRunner.running ? nameTestHeroIds(loadNameTest()) : []),
+      alloyTestRunner.running ? Number(loadAlloyTest().heroId) : 0,
+      recipeLabRunner.running ? Number(loadRecipeLab().heroId) : 0,
+    ].filter(Boolean);
   }
 
   // ---------- 合金測試 ----------
@@ -23150,6 +23200,750 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
       // 材料不夠、名稱不合規定這類不會自己好
       stopAlloyTest(`停止：${error.message}`);
       showToast(`合金測試停止：${error.message}`);
+    }
+  }
+
+  // ---------- 配方研究 ----------
+  // 跟別的 AI 一起找配方：它給一份配方清單（JSON 或一行一組），同一個角色、同一個名稱照清單輪流做，每組做幾件；
+  // 做好的裝備對回清單的編號，匯出材料和成品數值給它分析。角色、名稱固定住，比出來的差別才只剩材料；
+  // 名稱 00:00 換效果，每件都記日期，跨日的可以分開看
+  const RECIPE_LAB_KEY = 'aijijiRecipeLab';
+  const RECIPE_LAB_RETRY_LIMIT = 3;
+  // 遊戲連續退回幾組（名稱不合規定這類每組都會被退）就停
+  const RECIPE_LAB_REJECT_LIMIT = 3;
+  const RECIPE_LAB_REPEAT_LIMIT = 20;
+  const RECIPE_LAB_TASK_LIMIT = 300;
+  const RECIPE_LAB_FIELDS = [['atk', '攻'], ['def', '防'], ['int', '智'], ['lck', '幸'], ['wgt', '重'], ['fullDur', '耐']];
+  const RECIPE_LAB_ITEM_FIELDS = ['type', 'name', 'quality', 'atk', 'def', 'int', 'lck', 'wgt', 'fullDur', 'fullSlots', 'recyclePrice', 'enchantments', 'craftedTime', 'materials', 'skills'];
+  const recipeLabRunner = { running: false, runId: 0, timerId: null, failures: 0, rejects: 0, ticking: false, status: '' };
+
+  function loadRecipeLab() {
+    return { heroId: 0, name: '', batch: '', tasks: [], items: {}, importedAt: 0, ...(readJsonStorage(RECIPE_LAB_KEY, null) || {}) };
+  }
+
+  function saveRecipeLab(lab) {
+    writeJsonStorage(RECIPE_LAB_KEY, lab);
+  }
+
+  function recipeLabRepeat(task) {
+    return Math.min(RECIPE_LAB_REPEAT_LIMIT, Math.max(1, Math.round(Number(task.repeat) || 1)));
+  }
+
+  // 中文名稱或英文代號（sword、armor…）都認
+  function recipeLabType(value) {
+    const text = String(value || '').trim();
+    if (Object.values(FORGE_TYPE_NAMES).includes(text)) return text;
+    return FORGE_TYPE_NAMES[text.toLowerCase()] || '';
+  }
+
+  // AI 給的材料寫法不一定：{"鐵":14}、[["鐵",14]]、[{"name":"鐵","quantity":14}]、「鐵×14、銅×2」「鐵 14, 銅:2」都收
+  function recipeLabMaterialsText(materials) {
+    if (Array.isArray(materials)) {
+      return materials
+        .map((entry) => (Array.isArray(entry) ? `${entry[0]}×${entry[1]}` : entry && typeof entry === 'object' ? `${entry.name}×${entry.quantity ?? entry.qty ?? entry.count}` : String(entry)))
+        .join('、');
+    }
+    if (materials && typeof materials === 'object') return Object.entries(materials).map(([name, quantity]) => `${name}×${quantity}`).join('、');
+    return String(materials || '');
+  }
+
+  function normalizeLabRecipe(text) {
+    const parts = String(text || '')
+      .split(/[、,，;；\n]/)
+      .map((part) => part.trim())
+      .filter(Boolean)
+      .map((part) => {
+        const match = /^(.+?)\s*(?:[×xX*＊:：=]|\s)\s*(\d+)$/.exec(part);
+        return match ? `${match[1].trim()}×${match[2]}` : part;
+      })
+      .join('、');
+    return normalizeRecipe(parts) || parts;
+  }
+
+  // 回傳 { batch, hero, name, tasks:[{id,type,recipe,repeat,name,note}] }；看不懂整份就丟錯，單行看不懂記在那一組
+  function parseRecipeLabInput(text) {
+    const trimmed = String(text || '').trim();
+    if (!trimmed) throw new Error('沒有內容');
+    // AI 常把 JSON 包在 ```json … ``` 裡
+    const jsonText = trimmed.replace(/^```[a-z]*\s*/i, '').replace(/```\s*$/, '').trim();
+    if (/^[[{]/.test(jsonText)) {
+      const data = parseJsonText(jsonText);
+      if (!data) throw new Error('JSON 格式有錯（括號、逗號、引號要成對）');
+      const list = Array.isArray(data) ? data : data.recipes || data.tasks;
+      if (!Array.isArray(list)) throw new Error('JSON 裡找不到 recipes 清單');
+      const head = Array.isArray(data) ? {} : data;
+      return {
+        batch: String(head.batch || head.title || ''),
+        hero: String(head.hero ?? ''),
+        name: String(head.name || ''),
+        tasks: list.map((entry) => {
+          const item = entry && typeof entry === 'object' ? entry : {};
+          return { id: item.id, type: item.type, recipe: recipeLabMaterialsText(item.materials ?? item.recipe), repeat: item.repeat ?? item.count, name: item.name, note: item.note };
+        }),
+      };
+    }
+    const result = { batch: '', hero: '', name: '', tasks: [] };
+    const headers = { 批次: 'batch', 研究: 'batch', 角色: 'hero', 名稱: 'name' };
+    trimmed.split(/\r?\n/).forEach((raw, index) => {
+      const line = raw.trim();
+      if (!line || line.startsWith('#') || line.startsWith('//')) return;
+      const header = /^(批次|研究|角色|名稱)\s*[:：]\s*(.*)$/.exec(line);
+      if (header) {
+        result[headers[header[1]]] = header[2].trim();
+        return;
+      }
+      const cells = line.split(/\s*[|｜\t]\s*/);
+      // 從試算表貼過來的標題列
+      if (/^(類型|type)$/i.test(cells[1] || '')) return;
+      if (cells.length < 3) {
+        result.tasks.push({ id: '', type: '', recipe: '', error: `第 ${index + 1} 行看不懂：${line.slice(0, 40)}（要寫成 編號 | 類型 | 材料×數量、材料×數量）` });
+        return;
+      }
+      const [id, type, recipe, repeat, ...note] = cells;
+      result.tasks.push({ id, type, recipe, repeat, note: note.join(' ') });
+    });
+    return result;
+  }
+
+  function recipeLabTaskError(task) {
+    const type = recipeLabType(task.type);
+    if (!type) return `看不懂裝備類型「${task.type}」`;
+    let recipe;
+    try {
+      recipe = parseRecipe(task.recipe);
+    } catch (error) {
+      return error.message;
+    }
+    if (!recipe.length) return '沒有材料';
+    if (recipe.some(([, quantity]) => !(quantity >= 1))) return '材料數量要 1 以上';
+    const total = recipe.reduce((sum, [, quantity]) => sum + quantity, 0);
+    if (total > MATERIAL_CAPS[type]) return `${type}材料上限 ${MATERIAL_CAPS[type]}，這組共 ${total}`;
+    return '';
+  }
+
+  function recipeLabTasks(parsed) {
+    const used = new Set();
+    return parsed.tasks.slice(0, RECIPE_LAB_TASK_LIMIT).map((entry, index) => {
+      const base = String(entry.id ?? '').trim() || `R${index + 1}`;
+      let id = base;
+      for (let count = 2; used.has(id); count++) id = `${base}-${count}`;
+      used.add(id);
+      const task = {
+        id,
+        type: recipeLabType(entry.type) || String(entry.type || ''),
+        recipe: normalizeLabRecipe(entry.recipe),
+        repeat: recipeLabRepeat(entry),
+        name: String(entry.name || '').trim(),
+        note: String(entry.note || '').trim(),
+        starts: [],
+        skip: '',
+      };
+      task.error = entry.error || recipeLabTaskError(task);
+      return task;
+    });
+  }
+
+  function recipeLabHeroId(value) {
+    const text = String(value || '').trim();
+    if (!text) return 0;
+    const hero = forgeHeroes.find((candidate) => String(candidate.id) === text || candidate.name === text);
+    return hero ? hero.id : 0;
+  }
+
+  function readRecipeLabForm() {
+    const lab = loadRecipeLab();
+    panel.querySelectorAll('[data-recipe-lab]').forEach((input) => {
+      const field = input.dataset.recipeLab;
+      // 角色清單還沒讀過時選單是空的，不能拿空的蓋掉存著的角色
+      if (field === 'heroId' && !input.options.length) return;
+      lab[field] = field === 'heroId' ? Number(input.value) || 0 : input.value.trim();
+    });
+    return lab;
+  }
+
+  function importRecipeLab(text) {
+    if (recipeLabRunner.running) return recipeLabLog('研究中不能換清單，先按停止');
+    let parsed;
+    try {
+      parsed = parseRecipeLabInput(text);
+    } catch (error) {
+      return recipeLabLog(`匯入失敗：${error.message}`);
+    }
+    if (!parsed.tasks.length) return recipeLabLog('匯入失敗：清單是空的');
+    const old = loadRecipeLab();
+    const done = old.tasks.reduce((sum, task) => sum + (task.starts || []).length, 0);
+    if (done && !window.confirm(`目前的清單已經開了 ${done} 爐，匯入新清單會換掉（要留結果先按匯出）。確定換掉？`)) return;
+    const form = readRecipeLabForm();
+    const heroId = recipeLabHeroId(parsed.hero) || form.heroId;
+    const tasks = recipeLabTasks(parsed);
+    saveRecipeLab({ heroId, name: parsed.name || form.name, batch: parsed.batch, tasks, items: {}, importedAt: Date.now() });
+    const input = panel.querySelector('[data-role="recipe-lab-input"]');
+    if (input) input.value = '';
+    renderRecipeLab();
+    const bad = tasks.filter((task) => task.error).length;
+    const notes = [
+      bad ? `${bad} 組有問題會跳過，看下面紅字` : '',
+      parsed.hero && !recipeLabHeroId(parsed.hero) ? `找不到角色「${parsed.hero}」，用上面選的` : '',
+      parsed.tasks.length > RECIPE_LAB_TASK_LIMIT ? `超過 ${RECIPE_LAB_TASK_LIMIT} 組的沒匯入` : '',
+    ].filter(Boolean);
+    recipeLabLog(`匯入 ${tasks.length} 組，共 ${tasks.filter((task) => !task.error).reduce((sum, task) => sum + task.repeat, 0)} 爐${notes.length ? `（${notes.join('；')}）` : ''}`);
+  }
+
+  // 輪著做：挑開過最少爐的，一樣少就照清單順序；做到一半停下來時每組都至少有資料
+  function nextRecipeLabTask(lab) {
+    return lab.tasks
+      .filter((task) => !task.error && !task.skip && (task.starts || []).length < recipeLabRepeat(task))
+      .reduce((best, task) => (!best || task.starts.length < best.starts.length ? task : best), null);
+  }
+
+  function recipeLabTime(value) {
+    const time = Date.parse(value);
+    return Number.isFinite(time) ? time : Number(value) || 0;
+  }
+
+  function recipeLabSnapshot(item, forge) {
+    const snapshot = Object.fromEntries(RECIPE_LAB_ITEM_FIELDS.map((field) => [field, item[field] ?? null]));
+    if (forge && forge.nameBonus) snapshot.nameBonus = forge.nameBonus;
+    return snapshot;
+  }
+
+  // 每一爐開工時記下時間、角色、名稱；成品照開工順序對：同角色、同類型、同名稱、同配方、開工後做出來的最早一件。
+  // 對上的存一份快照，鍛造紀錄超過上限丟掉舊的也不影響
+  function collectRecipeLabItems(lab) {
+    const waiting = lab.tasks
+      .flatMap((task) => (task.starts || []).filter((start) => !start.itemId).map((start) => ({ task, start })))
+      .sort((first, second) => first.start.at - second.start.at);
+    if (!waiting.length) return false;
+    const items = { ...(lab.items || {}) };
+    const taken = new Set(Object.keys(items));
+    const ownForges = readJsonStorage(OWN_FORGE_MATERIALS_KEY, {});
+    const candidates = [...forgedRecords()]
+      .filter(([id, item]) => item.heroId && Array.isArray(item.materials) && !taken.has(String(id)))
+      .map(([id, item]) => ({ id: String(id), item, at: recipeLabTime(item.craftedTime), key: recipeKeyOf(item.materials) }))
+      .sort((first, second) => first.at - second.at);
+    let changed = false;
+    waiting.forEach(({ task, start }) => {
+      const key = recipeKeyOf(parseRecipeLoosely(task.recipe));
+      const found = candidates.find(
+        (candidate) =>
+          !taken.has(candidate.id) &&
+          Number(candidate.item.heroId) === Number(start.heroId) &&
+          candidate.item.type === task.type &&
+          String(candidate.item.name || '').trim() === start.name &&
+          candidate.key === key &&
+          (!candidate.at || candidate.at >= start.at - 120000)
+      );
+      if (!found) return;
+      taken.add(found.id);
+      start.itemId = found.id;
+      items[found.id] = recipeLabSnapshot(found.item, ownForges[found.id]);
+      changed = true;
+    });
+    if (changed) lab.items = items;
+    return changed;
+  }
+
+  function updateRecipeLabItems() {
+    const lab = loadRecipeLab();
+    if (collectRecipeLabItems(lab)) saveRecipeLab(lab);
+    return lab;
+  }
+
+  function recipeLabTaskItems(lab, task) {
+    return (task.starts || []).filter((start) => start.itemId && lab.items[start.itemId]).map((start) => ({ id: start.itemId, ...lab.items[start.itemId] }));
+  }
+
+  function recipeLabStatusOf(lab, task) {
+    if (task.error) return { text: `錯誤：${task.error}`, color: '#f87171' };
+    const made = recipeLabTaskItems(lab, task).length;
+    const started = (task.starts || []).length;
+    const repeat = recipeLabRepeat(task);
+    if (task.skip) return { text: `跳過：${task.skip}${made ? `（已做 ${made} 件）` : ''}`, color: '#fbbf24' };
+    if (made >= repeat) return { text: '完成', color: '#4ade80' };
+    if (started >= repeat) return { text: '等成品', color: '#93c5fd' };
+    return { text: started ? '進行中' : '還沒做', color: '#a0a0aa' };
+  }
+
+  const roundLab = (value, digits = 2) => Math.round((Number(value) || 0) * 10 ** digits) / 10 ** digits;
+
+  // 換成普通品質的平均（÷ 品質倍率，重量 ÷ 重量倍率）
+  function recipeLabAverage(items, multipliers) {
+    if (!items.length) return null;
+    const bases = items.map((item) => baseStats(item, multipliers));
+    const average = (field) => roundLab(bases.reduce((sum, base) => sum + base[field], 0) / bases.length);
+    return { ...Object.fromEntries(RECIPE_LAB_FIELDS.map(([field]) => [field, average(field)])), recyclePrice: average('recyclePrice') };
+  }
+
+  function recipeLabEnchantText(items) {
+    const counts = new Map();
+    items.forEach((item) => Object.keys(item.enchantments || {}).forEach((name) => counts.set(name, (counts.get(name) || 0) + 1)));
+    return [...counts].sort((first, second) => second[1] - first[1]).map(([name, count]) => `${name} ${count}/${items.length}`).join('、');
+  }
+
+  function renderRecipeLab() {
+    const lab = loadRecipeLab();
+    const heroSelect = panel.querySelector('[data-recipe-lab="heroId"]');
+    if (!heroSelect) return;
+    const heroes = forgeHeroes.slice().sort((first, second) => (second.forge || 0) - (first.forge || 0));
+    heroSelect.innerHTML = `<option value="0">選角色</option>${heroes.map((hero) => `<option value="${hero.id}">${escapeHtml(hero.name)}（鍛 ${hero.forge ?? '?'}・裁 ${hero.tailor ?? '?'}・工 ${hero.craft ?? '?'}）</option>`).join('')}`;
+    if (lab.heroId && !heroes.some((hero) => hero.id === Number(lab.heroId))) heroSelect.add(new Option(`角色 ${lab.heroId}`, String(lab.heroId)));
+    heroSelect.value = String(lab.heroId || 0);
+    const nameInput = panel.querySelector('[data-recipe-lab="name"]');
+    if (document.activeElement !== nameInput) nameInput.value = lab.name || '';
+    // 研究中換角色、名稱，前後就比不起來了
+    heroSelect.disabled = recipeLabRunner.running;
+    nameInput.disabled = recipeLabRunner.running;
+    renderRecipeLabStatus(lab);
+    const box = panel.querySelector('[data-role="recipe-lab-tasks"]');
+    if (!lab.tasks.length) {
+      box.innerHTML = '<div class="hint">還沒有清單：把 AI 給的配方貼到上面，按「匯入清單」</div>';
+      return;
+    }
+    const multipliers = qualityMultipliers();
+    const rows = lab.tasks
+      .map((task) => {
+        const items = recipeLabTaskItems(lab, task);
+        const average = recipeLabAverage(items, multipliers);
+        const status = recipeLabStatusOf(lab, task);
+        const total = parseRecipeLoosely(task.recipe).reduce((sum, [, quantity]) => sum + quantity, 0);
+        const stats = average ? RECIPE_LAB_FIELDS.map(([field]) => `<td>${Math.round(average[field])}</td>`).join('') : `<td colspan="${RECIPE_LAB_FIELDS.length}" style="color:#78716c">-</td>`;
+        const enchants = recipeLabEnchantText(items);
+        return `<tr><td style="text-align:left;white-space:nowrap"><b>${escapeHtml(task.id)}</b></td><td style="text-align:left">${escapeHtml(task.type)}${task.name ? `「${escapeHtml(task.name)}」` : ''}<div style="color:#a0a0aa">${escapeHtml(task.recipe || '（沒有材料）')}${total ? `（${total}）` : ''}</div>${task.note ? `<div style="color:#78716c">${escapeHtml(task.note)}</div>` : ''}${enchants ? `<div style="color:#c4b5fd">附魔 ${escapeHtml(enchants)}</div>` : ''}<div style="color:${status.color}">${escapeHtml(status.text)}</div></td><td>${items.length}/${(task.starts || []).length}/${recipeLabRepeat(task)}</td>${stats}</tr>`;
+      })
+      .join('');
+    box.innerHTML = `<table class="combat"><tr><th style="text-align:left">編號</th><th style="text-align:left">配方</th><th title="做好／已開爐／要做">件</th>${RECIPE_LAB_FIELDS.map(([, label]) => `<th>${label}</th>`).join('')}</tr>${rows}</table>
+      <div class="hint">件＝做好／已開爐／要做。數值是換成普通品質的平均；重量越大越重。完整數值（每一件、品質、附魔、鍊金價）在匯出的檔案裡</div>`;
+  }
+
+  function renderRecipeLabStatus(lab = loadRecipeLab()) {
+    const box = panel.querySelector('[data-role="recipe-lab-status"]');
+    if (!box) return;
+    const valid = lab.tasks.filter((task) => !task.error);
+    const total = valid.reduce((sum, task) => sum + recipeLabRepeat(task), 0);
+    const started = valid.reduce((sum, task) => sum + Math.min((task.starts || []).length, recipeLabRepeat(task)), 0);
+    const made = Object.keys(lab.items || {}).length;
+    // 還沒開的爐要用的材料跟庫存比
+    const need = new Map();
+    valid
+      .filter((task) => !task.skip)
+      .forEach((task) => {
+        const left = recipeLabRepeat(task) - Math.min((task.starts || []).length, recipeLabRepeat(task));
+        parseRecipeLoosely(task.recipe).forEach(([name, quantity]) => need.set(name, (need.get(name) || 0) + quantity * left));
+      });
+    const stock = new Map(mineStock.map((mine) => [mine.name, mine.have]));
+    const short = mineStock.length ? [...need].filter(([name, quantity]) => quantity > (stock.get(name) || 0)).map(([name, quantity]) => `${name} 要 ${quantity} 有 ${stock.get(name) || 0}`) : [];
+    box.innerHTML = `${recipeLabRunner.running ? '🟢 研究中' : '⚪ 沒在跑'}${lab.batch ? `・${escapeHtml(lab.batch)}` : ''}・開爐 ${started}/${total}・做好 ${made} 件（${lab.tasks.length} 組）${
+      short.length ? `<br><span style="color:#f87171">材料不夠（不夠的那組輪到時會跳過）：${short.map(escapeHtml).join('、')}</span>` : ''
+    }${recipeLabRunner.status ? `<br>${escapeHtml(recipeLabRunner.status)}` : ''}`;
+  }
+
+  async function refreshRecipeLab() {
+    try {
+      await refreshNameTestEquipments();
+      await refreshForgeHeroes(true);
+      if (Date.now() - mineStockAt > MINE_STOCK_FRESH_MILLISECONDS) await refreshMineStock();
+    } catch (error) {
+      setStatus(`讀取失敗（${error.message}）`);
+    }
+    updateRecipeLabItems();
+    renderRecipeLab();
+  }
+
+  function recipeLabLog(message) {
+    recipeLabRunner.status = `${new Date().toLocaleTimeString('zh-TW', { hour12: false })} ${message}`;
+    setStatus(`［配方研究］${message}`);
+    if (activeTab === 'recipeLab') renderRecipeLabStatus();
+  }
+
+  function markRecipeLabSkip(taskId, reason) {
+    const lab = loadRecipeLab();
+    const task = lab.tasks.find((entry) => entry.id === taskId);
+    if (!task) return;
+    task.skip = reason;
+    saveRecipeLab(lab);
+  }
+
+  function scheduleRecipeLab(delay) {
+    backgroundTimer.clearTimeout(recipeLabRunner.timerId);
+    const runId = recipeLabRunner.runId;
+    recipeLabRunner.timerId = backgroundTimer.setTimeout(() => {
+      if (runId === recipeLabRunner.runId) recipeLabTick();
+    }, delay);
+  }
+
+  // fromPanel：按按鈕才讀面板；重整後接著跑時面板可能還沒畫過，用存著的設定
+  function startRecipeLab(fromPanel = true) {
+    const lab = fromPanel ? readRecipeLabForm() : loadRecipeLab();
+    saveRecipeLab(lab);
+    if (recipeLabRunner.running) return recipeLabLog('已經在跑了');
+    if (!lab.tasks.length) return recipeLabLog('先匯入配方清單');
+    if (!lab.heroId) return recipeLabLog('先選角色');
+    if (!String(lab.name || '').trim() && lab.tasks.some((task) => !task.name)) return recipeLabLog('先填名稱（整批用同一個）');
+    const heroId = Number(lab.heroId);
+    if (nameTestRunner.running && nameTestHeroIds(loadNameTest()).includes(heroId)) return recipeLabLog('這個角色正在測名，換一個角色或先停測名');
+    if (alloyTestRunner.running && Number(loadAlloyTest().heroId) === heroId) return recipeLabLog('這個角色正在做合金測試，換一個角色或先停合金測試');
+    if (!nextRecipeLabTask(lab)) return recipeLabLog('清單都做完了（要重做按「清掉進度」）');
+    recipeLabRunner.running = true;
+    recipeLabRunner.runId++;
+    recipeLabRunner.failures = 0;
+    recipeLabRunner.rejects = 0;
+    recipeLabLog('開始配方研究');
+    if (activeTab === 'recipeLab') renderRecipeLab();
+    recipeLabTick();
+  }
+
+  function stopRecipeLab(message) {
+    recipeLabRunner.running = false;
+    recipeLabRunner.runId++;
+    backgroundTimer.clearTimeout(recipeLabRunner.timerId);
+    recipeLabLog(message || '已停止');
+    if (activeTab === 'recipeLab') renderRecipeLab();
+    wakeForgeRunner();
+  }
+
+  // 清掉開爐、成品紀錄，清單留著重做
+  function resetRecipeLab() {
+    if (recipeLabRunner.running) return recipeLabLog('研究中不能清，先按停止');
+    const lab = loadRecipeLab();
+    if (!window.confirm('清掉這份清單的進度和結果，從頭再做一次？（要留結果先按匯出）')) return;
+    lab.tasks = lab.tasks.map((task) => ({ ...task, starts: [], skip: '' }));
+    lab.items = {};
+    saveRecipeLab(lab);
+    renderRecipeLab();
+    recipeLabLog('進度清掉了，清單還在');
+  }
+
+  async function recipeLabTick() {
+    if (recipeLabRunner.ticking) return;
+    const runId = recipeLabRunner.runId;
+    recipeLabRunner.ticking = true;
+    try {
+      await recipeLabTickOnce();
+    } finally {
+      recipeLabRunner.ticking = false;
+      if (recipeLabRunner.running && runId !== recipeLabRunner.runId) scheduleRecipeLab(randomGap(1000, 3000));
+    }
+  }
+
+  // 跟合金測試同一套：收爐 → 讀裝備對成品 → 挑下一組 → 確認材料 → 補體力 → 找空的鍛造坊開爐
+  async function recipeLabTickOnce() {
+    if (!recipeLabRunner.running) return;
+    if (tabShutDown) return stopRecipeLab('分頁關閉了');
+    const runId = recipeLabRunner.runId;
+    const cancelled = () => runId !== recipeLabRunner.runId;
+    const lab = loadRecipeLab();
+    try {
+      let heroes = (await requestGameApi(HEROES_API)).heroes || [];
+      if (cancelled()) return;
+      forgeHeroes = heroes;
+      forgeHeroesAt = Date.now();
+      let hero = heroes.find((candidate) => candidate.id === Number(lab.heroId));
+      if (!hero) return stopRecipeLab('找不到研究用的角色');
+      if (hero.actionState === 5) {
+        const doneAt = Date.parse(hero.actionCompleteTime);
+        if (!hero.canComplete && !(Number.isFinite(doneAt) && doneAt <= Date.now())) {
+          const delay = Math.min(Math.max((Number.isFinite(doneAt) ? doneAt : Date.now() + 60000) - Date.now(), 0) + randomGap(3000, 12000), 15 * 60000);
+          recipeLabLog(`${hero.name} 鍛造中，${Math.round(delay / 1000)} 秒後再看`);
+          scheduleRecipeLab(delay);
+          return;
+        }
+        const completed = await requestGameApi(`${HEROES_API}/${hero.id}/completeForge`, { method: 'POST' });
+        if (cancelled()) return;
+        syncGameCompleteForge(completed, hero.id);
+        heroes = completed.heroes || heroes;
+        hero = heroes.find((candidate) => candidate.id === hero.id) || { ...hero, actionState: 0 };
+        await refreshNameTestEquipments();
+        if (cancelled()) return;
+        updateRecipeLabItems();
+        if (activeTab === 'recipeLab') renderRecipeLab();
+      }
+      const job = nextRecipeLabTask(loadRecipeLab());
+      if (!job) {
+        const fresh = updateRecipeLabItems();
+        const missing = fresh.tasks.reduce((sum, task) => sum + (task.starts || []).filter((start) => !start.itemId).length, 0);
+        const skipped = fresh.tasks.filter((task) => task.error || task.skip).length;
+        stopRecipeLab(`清單做完了${skipped ? `，${skipped} 組跳過` : ''}${missing ? `（${missing} 件還沒對上成品，過一下按「讀取裝備並更新結果」）` : ''}`);
+        showToast('配方研究做完了，到「鍛造 → 配方研究」匯出結果');
+        return;
+      }
+      if (inHuntTeam(hero)) return stopRecipeLab(`${hero.name} 在狩獵隊伍裡，不能鍛造`);
+      if (hero.actionState) {
+        recipeLabLog(`${hero.name} 在忙別的事，閒下來再開爐`);
+        scheduleRecipeLab(randomGap(60000, 90000));
+        return;
+      }
+      const busyShops = new Set(heroes.filter((candidate) => candidate.actionState === 5).map((candidate) => Number(candidate.actionTarget)));
+      const shopCount = await forgeShopCount();
+      if (cancelled()) return;
+      const freeShop = Array.from({ length: shopCount }, (_, index) => index + 1).find((shop) => !busyShops.has(shop));
+      if (!freeShop) {
+        const delay = nextForgeDelay(heroes, [hero.id], false);
+        recipeLabLog(`${shopCount} 間鍛造坊都有人在用，${Math.round(delay / 1000)} 秒後再看`);
+        scheduleRecipeLab(delay);
+        return;
+      }
+      const name = job.name || String(lab.name || '').trim();
+      let request;
+      try {
+        request = await buildForgeRequest({ type: job.type, recipe: job.recipe, name }, hero.id, freeShop);
+      } catch (error) {
+        if (error.captchaRequired || error.transient || error.status) throw error;
+        // 材料不夠、庫存沒有這種材料：這組跳過，換下一組
+        markRecipeLabSkip(job.id, error.message);
+        recipeLabLog(`${job.id} 跳過：${error.message}`);
+        scheduleRecipeLab(randomGap(2000, 5000));
+        return;
+      }
+      if (cancelled()) return;
+      hero = await topUpTestForgeStamina(hero, job.type, job.recipe, cancelled, recipeLabLog);
+      if (cancelled()) return;
+      try {
+        await sendForge(request.body);
+      } catch (error) {
+        if (error.captchaRequired || error.transient || !error.status || error.status === 429 || error.status >= 500) throw error;
+        recipeLabRunner.rejects++;
+        markRecipeLabSkip(job.id, `遊戲不收：${error.message}`);
+        if (recipeLabRunner.rejects >= RECIPE_LAB_REJECT_LIMIT) {
+          stopRecipeLab(`連續 ${recipeLabRunner.rejects} 組被遊戲退回，最後一次：${error.message}`);
+          showToast(`配方研究停止：${error.message}`);
+          return;
+        }
+        recipeLabLog(`${job.id} 被遊戲退回（${error.message}），換下一組`);
+        scheduleRecipeLab(randomGap(3000, 8000));
+        return;
+      }
+      recipeLabRunner.rejects = 0;
+      recipeLabRunner.failures = 0;
+      const fresh = loadRecipeLab();
+      const task = fresh.tasks.find((entry) => entry.id === job.id);
+      if (task) task.starts = [...(task.starts || []), { at: Date.now(), heroId: hero.id, name }];
+      saveRecipeLab(fresh);
+      recipeLabLog(`${hero.name} 在鍛造坊 ${freeShop} 做 ${job.id}（第 ${task ? task.starts.length : '?'}/${recipeLabRepeat(job)} 件）：${request.summary}`);
+      if (activeTab === 'recipeLab') renderRecipeLab();
+      scheduleRecipeLab(randomGap(15000, 30000));
+    } catch (error) {
+      if (cancelled()) return;
+      if (error.captchaRequired) {
+        stopRecipeLab('伺服器要求活人驗證，驗證完再按「開始」');
+        alertUser('配方研究：伺服器要求活人驗證，已停止', { paused: true });
+        return;
+      }
+      if ((error.transient || error.status) && recipeLabRunner.failures < RECIPE_LAB_RETRY_LIMIT) {
+        recipeLabRunner.failures++;
+        recipeLabLog(`出錯（${error.message}），稍後重試（第 ${recipeLabRunner.failures}/${RECIPE_LAB_RETRY_LIMIT} 次）`);
+        scheduleRecipeLab(randomGap(30000, 60000));
+        return;
+      }
+      stopRecipeLab(`停止：${error.message}`);
+      showToast(`配方研究停止：${error.message}`);
+    }
+  }
+
+  // 給 AI 的結果：每組配方一筆，裡面每一件的實際數值、換成普通品質的數值、附魔、鍛造當下的技能
+  function recipeLabResultData(lab) {
+    const multipliers = qualityMultipliers();
+    const hero = forgeHeroes.find((candidate) => candidate.id === Number(lab.heroId)) || {};
+    const statsOf = (item) => ({ ...Object.fromEntries(RECIPE_LAB_FIELDS.map(([field]) => [field, Number(item[field]) || 0])), slots: Number(item.fullSlots) || 0, recyclePrice: Number(item.recyclePrice) || 0 });
+    return {
+      app: 'aijiji-recipe-lab-result',
+      version: 1,
+      exportedAt: new Date().toISOString(),
+      batch: lab.batch || '',
+      name: lab.name || '',
+      hero: { id: Number(lab.heroId) || 0, name: hero.name || '', forge: hero.forge ?? null, tailor: hero.tailor ?? null, craft: hero.craft ?? null },
+      notes: [
+        'stats 是遊戲裡的實際數值；base 是換成普通品質的數值（攻防智幸耐 ÷ 品質的數值倍率，重量 ÷ 品質的重量倍率），比材料用 base',
+        'wgt 越大越重；fullDur 是耐久上限；slots 是附魔欄位；recyclePrice 是鍊金（回收）價',
+        '名稱效果每天 00:00 換，不同 day 的數值不要直接比；skills 是開爐當下鍛造師的鍛造、裁縫、工藝',
+        'nameBonus 是那天這個名稱對 攻防智幸重耐 的加成 %（測名表或自測），沒有就是不知道',
+      ],
+      qualityMultipliers: Object.fromEntries(Object.entries(multipliers).map(([quality, [stat, weight]]) => [quality, { stat, weight }])),
+      results: lab.tasks.map((task) => {
+        const items = recipeLabTaskItems(lab, task);
+        const recipe = parseRecipeLoosely(task.recipe);
+        return {
+          id: task.id,
+          type: task.type,
+          name: task.name || lab.name || '',
+          materials: Object.fromEntries(recipe),
+          materialCount: recipe.reduce((sum, [, quantity]) => sum + quantity, 0),
+          cap: MATERIAL_CAPS[task.type] || null,
+          note: task.note || '',
+          repeat: recipeLabRepeat(task),
+          started: (task.starts || []).length,
+          made: items.length,
+          status: recipeLabStatusOf(lab, task).text,
+          average: recipeLabAverage(items, multipliers),
+          items: items.map((item) => {
+            const base = baseStats(item, multipliers);
+            return {
+              equipmentId: Number(item.id),
+              day: localDayKey(item.craftedTime),
+              quality: item.quality || '',
+              stats: statsOf(item),
+              base: { ...Object.fromEntries(RECIPE_LAB_FIELDS.map(([field]) => [field, roundLab(base[field])])) },
+              enchantments: item.enchantments || {},
+              skills: item.skills || null,
+              nameBonus: item.nameBonus || null,
+            };
+          }),
+        };
+      }),
+    };
+  }
+
+  async function exportRecipeLab(format) {
+    try {
+      await refreshNameTestEquipments();
+    } catch (error) {
+      setStatus(`讀裝備清單失敗（${error.message}），用已經有的紀錄匯出`);
+    }
+    const lab = updateRecipeLabItems();
+    if (!lab.tasks.length) return recipeLabLog('沒有清單可以匯出');
+    const data = recipeLabResultData(lab);
+    const day = localDayKey(Date.now());
+    if (format === 'copy') {
+      const text = JSON.stringify(data);
+      const box = panel.querySelector('[data-role="recipe-lab-export"]');
+      try {
+        await navigator.clipboard.writeText(text);
+        box.style.display = 'none';
+        recipeLabLog('已複製結果 JSON，直接貼給 AI');
+      } catch {
+        box.value = text;
+        box.style.display = '';
+        box.select();
+        recipeLabLog('無法直接複製，結果放在下方文字框，請按 Ctrl+C');
+      }
+      return;
+    }
+    const blob =
+      format === 'xlsx'
+        ? xlsxBlob(recipeLabWorkbook(data))
+        : new Blob([JSON.stringify(data, null, 1)], { type: 'application/json' });
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(blob);
+    link.download = `愛吉吉配方研究_${day}.${format === 'xlsx' ? 'xlsx' : 'json'}`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(link.href), 60000);
+    recipeLabLog(`已下載 ${format === 'xlsx' ? 'Excel' : 'JSON'}（${data.results.length} 組、${data.results.reduce((sum, entry) => sum + entry.made, 0)} 件）`);
+  }
+
+  function recipeLabWorkbook(data) {
+    const labels = RECIPE_LAB_FIELDS.map(([, label]) => label);
+    const summary = [
+      ['編號', '類型', '名稱', '配方', '材料數', '要做', '做好', '狀態', ...labels.map((label) => `普${label}`), '平均鍊金價', '附魔', '備註'],
+      ...data.results.map((entry) => [
+        entry.id, entry.type, entry.name, Object.entries(entry.materials).map(([name, quantity]) => `${name}×${quantity}`).join('、'), entry.materialCount, entry.repeat, entry.made, entry.status,
+        ...RECIPE_LAB_FIELDS.map(([field]) => (entry.average ? entry.average[field] : '')), entry.average ? entry.average.recyclePrice : '',
+        recipeLabEnchantText(entry.items), entry.note,
+      ]),
+    ];
+    const details = [
+      ['編號', '類型', '名稱', '配方', '日期', '品質', ...labels, '槽', '鍊金價', ...labels.map((label) => `普${label}`), '附魔', '鍛', '裁', '工', '名稱加成 攻防智幸重耐 %'],
+      ...data.results.flatMap((entry) =>
+        entry.items.map((item) => [
+          entry.id, entry.type, entry.name, Object.entries(entry.materials).map(([name, quantity]) => `${name}×${quantity}`).join('、'), item.day, item.quality,
+          ...RECIPE_LAB_FIELDS.map(([field]) => item.stats[field]), item.stats.slots, item.stats.recyclePrice,
+          ...RECIPE_LAB_FIELDS.map(([field]) => item.base[field]),
+          Object.entries(item.enchantments || {}).map(([name, value]) => `${name} ${value}`).join('、'),
+          item.skills ? item.skills.forge ?? '' : '', item.skills ? item.skills.tailor ?? '' : '', item.skills ? item.skills.craft ?? '' : '',
+          item.nameBonus && Array.isArray(item.nameBonus.w) ? item.nameBonus.w.join(' ') : '',
+        ])
+      ),
+    ];
+    // 每種材料各用了多少，AI 做回歸時一欄一種材料比較好算
+    const materials = [...new Set(data.results.flatMap((entry) => Object.keys(entry.materials)))];
+    const matrix = [
+      ['編號', '類型', ...materials, ...labels.map((label) => `普${label}`), '件數'],
+      ...data.results.filter((entry) => entry.average).map((entry) => [entry.id, entry.type, ...materials.map((name) => entry.materials[name] || 0), ...RECIPE_LAB_FIELDS.map(([field]) => entry.average[field]), entry.made]),
+    ];
+    return [
+      { name: '總覽', rows: summary },
+      { name: '每一件', rows: details },
+      { name: '材料矩陣', rows: matrix },
+    ];
+  }
+
+  // 給另一個 AI 的說明：匯入格式＋現在的庫存、素材表、鍛造角色，讓它開的配方做得出來
+  function recipeLabGuideText() {
+    const caps = Object.entries(FORGE_TYPE_NAMES).map(([id, name]) => `${name}（${id}）上限 ${MATERIAL_CAPS[name]}`).join('、');
+    const stocked = mineStock.filter((mine) => mine.have > 0).sort((first, second) => mineKind(first).localeCompare(mineKind(second), 'zh-Hant') || first.name.localeCompare(second.name, 'zh-Hant'));
+    const stockLines = stocked.map((mine) => {
+      const listed = MATERIAL_TABLE[mine.name];
+      return `- ${mine.name}：${mine.have} 個（${mineKind(mine)}${listed ? `；素材表 攻${listed[1][0]} 防${listed[1][1]} 智${listed[1][2]} 幸${listed[1][3]} 重${listed[1][4]} 耐${listed[1][5]}${listed[2] ? `；特效 ${listed[2]}` : ''}` : ''}）`;
+    });
+    const heroes = forgeHeroes
+      .slice()
+      .sort((first, second) => (second.forge || 0) - (first.forge || 0))
+      .slice(0, 10)
+      .map((hero) => `- ${hero.name}（id ${hero.id}）：鍛造 ${hero.forge ?? '?'}、裁縫 ${hero.tailor ?? '?'}、工藝 ${hero.craft ?? '?'}`);
+    return [
+      '# 愛吉吉「配方研究」匯入格式',
+      '',
+      '我在玩網頁遊戲「我的攻略組」，用輔助工具做鍛造實驗。請你設計一批配方，我匯入後工具會用同一個角色、同一個名稱，照清單每組做 repeat 件，做完匯出每件成品的數值給你分析。',
+      '',
+      '## 請照這個 JSON 格式回覆（只要 JSON，可以用 ```json 包起來）',
+      '```json',
+      '{',
+      '  "batch": "這批實驗的名稱，例：鐵底加銅比例",',
+      '  "hero": "（選填）角色名稱或 id，不填就用我面板上選的",',
+      '  "name": "（選填）裝備名稱，整批用同一個，不填用我面板上填的",',
+      '  "recipes": [',
+      '    { "id": "A1", "type": "單手劍", "materials": { "鐵": 16 }, "repeat": 2, "note": "對照組" },',
+      '    { "id": "A2", "type": "單手劍", "materials": { "鐵": 14, "銅": 2 }, "repeat": 2, "note": "加 2 個銅" }',
+      '  ]',
+      '}',
+      '```',
+      '',
+      '## 規則',
+      '- id：每組的編號，結果會用它對回來，不要重複',
+      `- type：裝備類型（中文或英文代號都可以），每種的材料總數上限：${caps}`,
+      '- materials：材料名稱 → 數量，名稱要跟下面庫存清單一字不差；總數不能超過上限，可以少於上限',
+      `- repeat：這組做幾件（1～${RECIPE_LAB_REPEAT_LIMIT}），成品品質有隨機，同一組建議至少 2～3 件`,
+      `- 一批最多 ${RECIPE_LAB_TASK_LIMIT} 組；每一爐要花幾分鐘到幾十分鐘，組數 × repeat 不要太多`,
+      '- 工具會輪流做（每組先做 1 件，再每組做第 2 件…），做到一半停下來每組也都有資料',
+      '- 材料不夠或遊戲不收的組會跳過，結果裡 status 會寫原因',
+      '- 另一種寫法（一行一組）：`A1 | 單手劍 | 鐵×16 | 2 | 對照組`（編號 | 類型 | 材料×數量、材料×數量 | 件數 | 備註）',
+      '',
+      '## 遊戲已知的事',
+      '- 成品數值受材料、名稱（每天 00:00 換效果）、鍛造師的鍛造／裁縫／工藝技能、運氣影響',
+      '- 品質由好到壞：傳說、神話、史詩、完美、頂級、精良、高級、上等、普通、次等、劣質、破爛、垃圾般、屎一般；結果檔附每種品質的倍率，base 已經換成普通品質',
+      '- 素材表：別人用單手劍 ×16 個同一種材料、普通品質測的，對「石頭」的倍數（攻 防 智 幸 重 耐），只能看相對強弱，不同裝備類型、混合材料時不一定照加法',
+      '',
+      `## 我現在的材料庫存（${stocked.length} 種）`,
+      ...(stockLines.length ? stockLines : ['（還沒讀到庫存：在工具的配方頁或這一頁按「讀取裝備並更新結果」後再複製一次）']),
+      '',
+      '## 可以用的鍛造角色',
+      ...(heroes.length ? heroes : ['（還沒讀到角色）']),
+      '',
+      '## 做完我會給你的結果（JSON）',
+      '- results[]：每組一筆，有 id、type、materials、made（做好幾件）、status、average（換成普通品質的平均：atk def int lck wgt fullDur recyclePrice）',
+      '- results[].items[]：每一件的 day、quality、stats（實際數值，含 slots 附魔欄位、recyclePrice 鍊金價）、base（普通品質）、enchantments（附魔）、skills（開爐當下技能）、nameBonus（名稱加成 %）',
+      '- wgt 越大越重；比材料效果請用 base，不同 day 的不要直接比',
+    ].join('\n');
+  }
+
+  async function copyRecipeLabGuide() {
+    try {
+      if (Date.now() - mineStockAt > MINE_STOCK_FRESH_MILLISECONDS) await refreshMineStock();
+      if (!forgeHeroes.length) await refreshForgeHeroes(true);
+    } catch (error) {
+      setStatus(`讀庫存失敗（${error.message}），說明裡的庫存可能是舊的`);
+    }
+    const text = recipeLabGuideText();
+    const box = panel.querySelector('[data-role="recipe-lab-export"]');
+    try {
+      await navigator.clipboard.writeText(text);
+      box.style.display = 'none';
+      recipeLabLog('已複製格式說明（含目前庫存），貼給另一個 AI');
+    } catch {
+      box.value = text;
+      box.style.display = '';
+      box.select();
+      recipeLabLog('無法直接複製，說明放在下方文字框，請按 Ctrl+C');
     }
   }
 
@@ -31074,6 +31868,18 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
       renderNameTest();
     })
   );
+  panel.querySelectorAll('[data-recipe-lab]').forEach((input) =>
+    input.addEventListener('change', () => {
+      if (recipeLabRunner.running) return;
+      saveRecipeLab(readRecipeLabForm());
+      renderRecipeLab();
+    })
+  );
+  panel.querySelector('[data-role="recipe-lab-file"]').addEventListener('change', (event) => {
+    const [selected] = event.target.files;
+    event.target.value = '';
+    if (selected) selected.text().then(importRecipeLab);
+  });
   panel.querySelectorAll('[data-alloy-test]').forEach((input) =>
     input.addEventListener('change', () => {
       saveAlloyTest(readAlloyTestForm());
