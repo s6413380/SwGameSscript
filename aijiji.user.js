@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         愛吉吉
 // @namespace    local.auto-clicker
-// @version      7.25
+// @version      7.26
 // @description  原地狩獵，可輔助移動到目標關卡（含子區域與地形切換）；可鍛造；體力與血條低時輔助用道具補給；統計戰鬥傷害、治療、控制、擊殺
 // @match        https://myteam.swordgale.online/*
 // @grant        none
@@ -14646,7 +14646,7 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
   const BOSS_PARTY_APART_MILLISECONDS = 180000;
   const BOSS_PARTY_AWAY_MILLISECONDS = 60000;
   // report：最近一場戰報裡隊友角色的狀態；signature：有沒有進展，狀態列寫等了多久用
-  const bossParty = { at: 0, data: null, readingRunId: null, leading: false, apartSince: 0, since: 0, signature: '', report: null, holding: '', blindAlerted: false, stepAt: 0, waitTimer: null, ownPlace: '' };
+  const bossParty = { at: 0, data: null, readingRunId: null, leading: false, apartSince: 0, since: 0, signature: '', report: null, holding: '', stepAt: 0, waitTimer: null, ownPlace: '' };
 
   // 目標被避難、換點改走的期間（away）照那邊的走，不管隊友
   function bossPartyOn(settings) {
@@ -14687,7 +14687,6 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     bossParty.report = {
       stage: Number(data.huntInfo.huntStage) || 0,
       inPlace: !/[?&]type=/.test(String(url)),
-      hasStatuses: report.a.some((fighter) => fighter && Array.isArray(fighter.statuses)),
       heroes: report.a.filter((fighter) => fighter && String(fighter.ownerId) !== ownId),
     };
   }
@@ -14707,12 +14706,8 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     if (found.length) return `${found.join('、')} 還在`;
     if (!fromReport.length) return '';
     if (!seen) return `先打一場看隊友的 ${fromReport.map((hero) => hero.name).join('、')} 有沒有負面狀態`;
-    if (report.hasStatuses) return '';
-    if (!bossParty.blindAlerted) {
-      bossParty.blindAlerted = true;
-      alertUser(`兩人刷王：戰報沒有寫隊友角色的狀態，看不出 ${fromReport.map((hero) => hero.name).join('、')} 有沒有負面狀態，先留在第 ${stage} 層；請改由對方帶隊`);
-    }
-    return '看不到隊友角色的狀態（請改由對方帶隊）';
+    // 戰報的角色只有身上有狀態才帶 statuses（遊戲自己的戰報畫面也是有才顯示），沒帶＝沒有負面狀態
+    return '';
   }
 
   function bossPartyLeads(settings, data) {
@@ -29267,7 +29262,7 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
 
   // 要收礦時鍛造中的工頭（測名）：做好了就先收成品；還沒好就回傳做好的時間（太久回傳 0＝這輪不帶）
   async function freeForgingForeman(foreman) {
-    if (foreman.actionState !== 5) return { foreman };
+    if (foreman.actionState !== 5 || !nameTestHeroIds(loadNameTest()).includes(foreman.id)) return { foreman };
     if (!canCompleteNow(foreman, Date.now())) {
       const doneAt = serverTimeToLocal(foreman.actionCompleteTime);
       return { foreman, waitUntil: doneAt - Date.now() <= FOREMAN_FORGE_WAIT_MINUTES * 60000 ? doneAt : 0 };
