@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         愛吉吉
 // @namespace    local.auto-clicker
-// @version      7.27
+// @version      7.28
 // @description  原地狩獵，可輔助移動到目標關卡（含子區域與地形切換）；可鍛造；體力與血條低時輔助用道具補給；統計戰鬥傷害、治療、控制、擊殺
 // @match        https://myteam.swordgale.online/*
 // @grant        none
@@ -235,6 +235,9 @@
   }
   const SLOT_COUNT = 4;
   const LOG_LIMIT = 50;
+  // 這個瀏覽器登入過的帳號名稱：裝備的「鍛造玩家」不是這些人，就不是在這裡鍛造的
+  // （市場買來的、別人送的，鍛造英雄常常跟自己的角色同名，例如都是卡片預設名稱）。rememberProfile 很早就會用到，放前面
+  const OWN_NICKNAMES_KEY = 'aijijiOwnNicknames';
   // 紀錄分開存：鍛造、挖礦一直在寫，混在一起狩獵為什麼停住的那行很快就被擠掉
   const LOG_CHANNELS = [['all', '全部'], ['hunt', '狩獵'], ['forge', '鍛造'], ['mine', '挖礦'], ['other', '其他']];
   // 每個角色的道具介面各有自己的 X，所以 X 也是每條各設
@@ -3907,6 +3910,8 @@
   // 開好幾個帳號時，面板標題和提醒都要看得出是哪個帳號
   function rememberProfile(profile) {
     dashboard.profile = { id: profile.id, nickname: profile.nickname, money: profile.money };
+    const nicknames = ownNicknames();
+    if (profile.nickname && !nicknames.includes(profile.nickname)) writeJsonStorage(OWN_NICKNAMES_KEY, [...nicknames, profile.nickname]);
     noticeProfileTeammate(profile);
     renderAppName();
     renderLowProfilePersonality();
@@ -16244,6 +16249,7 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
                   state.equipments = equipments;
                   state.equipmentsAt = Date.now();
                 }
+                dropForeignForgeMaterials(equipments);
                 matchPendingForges(equipments);
                 rememberForgedEquipments(equipments);
                 restoreLostForgeMaterials(equipments);
@@ -19166,6 +19172,7 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
       ...(hero ? { heroName: hero.name, skills: { forge: hero.forge, tailor: hero.tailor, craft: hero.craft } } : {}),
       ...(forgePurposeOfHero(body.heroId) === 'sell' ? { purpose: 'sell' } : {}),
       ...(forgeNoUploadNow() ? { noUpload: true } : {}),
+      ...(dashboard.profile && dashboard.profile.nickname ? { by: dashboard.profile.nickname } : {}),
     });
     const started = forges[forges.length - 1];
     const bonus = forgeNameBonus(started.type, body.name);
@@ -19198,6 +19205,7 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
       start: hero.actionStart,
       heroId: forge.heroId,
       ...(forge.heroName ? { heroName: forge.heroName } : {}),
+      ...(forge.by ? { by: forge.by } : {}),
       ...(forge.noUpload ? { noUpload: true } : {}),
       type: forge.type,
       quantity: forge.materials.reduce((sum, [, quantity]) => sum + quantity, 0),
@@ -19333,6 +19341,30 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
 
   // 完成當下沒對上的（角色身上同名舊裝備、請求失敗、在沒裝腳本的地方按完成），之後讀到裝備清單再補對
   // 舊版一個角色只存一筆（物件），新版是陣列
+  function ownNicknames() {
+    const names = readJsonStorage(OWN_NICKNAMES_KEY, []);
+    return Array.isArray(names) ? names : [];
+  }
+
+  // 還不知道自己是誰、或裝備沒寫鍛造玩家時不擋，照舊用英雄名稱和時間對
+  function craftedHere(equipment, by = '') {
+    const crafter = equipment && equipment.crafterUserName;
+    if (!crafter) return true;
+    if (by) return crafter === by;
+    const names = ownNicknames();
+    return !names.length || names.includes(crafter);
+  }
+
+  // 舊版把別人做的裝備（同名鍛造英雄）對上自己某一爐的配方：看到就刪掉
+  function dropForeignForgeMaterials(equipments) {
+    if (!ownNicknames().length) return;
+    const saved = readJsonStorage(OWN_FORGE_MATERIALS_KEY, {});
+    const foreign = equipments.filter((equipment) => equipment && saved[equipment.id] && !craftedHere(equipment, saved[equipment.id].by));
+    if (!foreign.length) return;
+    foreign.forEach((equipment) => delete saved[equipment.id]);
+    writeJsonStorage(OWN_FORGE_MATERIALS_KEY, saved);
+  }
+
   function pendingForgesOf(pending, heroId) {
     const value = pending[heroId];
     if (Array.isArray(value)) return value.filter(Boolean);
@@ -19356,6 +19388,7 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
         const equipment = equipments
           .filter((item) => item && item.name === forge.name && !saved[item.id] && (!forge.type || item.type === forge.type))
           .filter((item) => !forge.heroName || !item.crafterHeroName || item.crafterHeroName === forge.heroName)
+          .filter((item) => craftedHere(item, forge.by))
           // 修練也走 completeAction，同名的舊裝備不能算成這次做的
           .filter((item) => !item.craftedTime || (Date.parse(item.craftedTime) >= forge.time - 60000 && Date.parse(item.craftedTime) <= nextStart + 60000))
           .sort((first, second) => first.id - second.id)[0];
@@ -19365,6 +19398,7 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
           time: equipment.craftedTime || new Date().toISOString(),
           // 遊戲的裝備只寫鍛造師名字，同名的角色要靠 heroId 分開
           heroId: Number(heroId),
+          ...(forge.by ? { by: forge.by } : {}),
           ...(forge.skills ? { skills: forge.skills } : {}),
           ...(forge.noUpload ? { noUpload: true } : {}),
           ...(forge.purpose ? { purpose: forge.purpose } : {}),
@@ -19398,7 +19432,7 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     if (!log.length) return;
     const known = readForgeMaterials();
     const lost = equipments.filter(
-      (item) => item && item.crafterHeroName && !known.has(String(item.id)) && Date.parse(item.craftedTime) >= log[0].startedAt - 60000
+      (item) => item && item.crafterHeroName && craftedHere(item) && !known.has(String(item.id)) && Date.parse(item.craftedTime) >= log[0].startedAt - 60000
     );
     if (!lost.length) return;
     const saved = readJsonStorage(OWN_FORGE_MATERIALS_KEY, {});
@@ -19418,7 +19452,11 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     lost.sort((first, second) => Date.parse(first.craftedTime) - Date.parse(second.craftedTime)).forEach((equipment) => {
       const craftedAt = Date.parse(equipment.craftedTime);
       let matches = log.filter(
-        (entry) => entry.type === equipment.type && (entry.heroName || heroNames.get(Number(entry.heroId))) === equipment.crafterHeroName && inForge(entry, craftedAt)
+        (entry) =>
+          entry.type === equipment.type &&
+          (entry.heroName || heroNames.get(Number(entry.heroId))) === equipment.crafterHeroName &&
+          craftedHere(equipment, entry.by) &&
+          inForge(entry, craftedAt)
       );
       const recipes = () => new Set(matches.map((entry) => `${entry.heroId}|${recipeKeyOf(entry.materials)}`)).size;
       if (recipes() > 1) matches = matches.filter((entry) => !taken(entry));
@@ -19428,6 +19466,7 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
         materials: forge.materials,
         time: equipment.craftedTime,
         heroId: Number(forge.heroId),
+        ...(forge.by ? { by: forge.by } : {}),
         ...(forge.skills ? { skills: forge.skills } : {}),
         ...(forge.noUpload || forgeNoUploadNow() ? { noUpload: true } : {}),
       };
