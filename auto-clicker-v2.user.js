@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         愛吉吉
 // @namespace    local.auto-clicker
-// @version      7.26
+// @version      7.27
 // @description  原地狩獵，可輔助移動到目標關卡（含子區域與地形切換）；可鍛造；體力與血條低時輔助用道具補給；統計戰鬥傷害、治療、控制、擊殺
 // @match        https://myteam.swordgale.online/*
 // @grant        none
@@ -235,6 +235,8 @@
   }
   const SLOT_COUNT = 4;
   const LOG_LIMIT = 50;
+  // 紀錄分開存：鍛造、挖礦一直在寫，混在一起狩獵為什麼停住的那行很快就被擠掉
+  const LOG_CHANNELS = [['all', '全部'], ['hunt', '狩獵'], ['forge', '鍛造'], ['mine', '挖礦'], ['other', '其他']];
   // 每個角色的道具介面各有自己的 X，所以 X 也是每條各設
   const SLOT_PARTS = { Bar: '數值', Slot: '道具欄', Use: '使用', Close: 'X' };
 
@@ -1319,6 +1321,7 @@
       <button data-action="low-mode" data-low-mode="auto">輔助</button>
     </div>
     <div data-role="status" style="margin-top:6px">待命中</div>
+    <div data-role="status-side" style="display:none;margin-top:2px;font-size:11px;color:#a0a0aa"></div>
     <div data-role="monitor" class="monitor"></div>
     <hr class="divider">
     <div class="tab-groups">${TAB_GROUPS.map(([id, name]) => `<button data-tab-group="${id}">${name}</button>`).join('')}</div>
@@ -2086,6 +2089,7 @@
     </div>
 
     <div data-tab="log">
+      <div class="tabs" data-role="log-filter" style="margin-bottom:4px">${LOG_CHANNELS.map(([id, name]) => `<button data-action="log-channel" data-channel="${id}">${name}</button>`).join('')}</div>
       <pre data-role="log" style="margin:0;max-height:260px;overflow:auto;font:11px monospace;white-space:pre-wrap"></pre>
       <div class="row" style="margin-top:8px"><b style="flex:1">效能檢查（找卡頓）</b>
         <button data-action="perf-refresh">更新</button><button data-action="perf-copy">複製</button><button data-action="perf-reset">歸零</button></div>
@@ -2781,14 +2785,45 @@
   }
 
   // 偶發問題（例如誤判沒道具）只看當下狀態列抓不到，留一段歷史方便事後對照
-  const logLines = [];
+  const logEntries = { hunt: [], forge: [], mine: [], other: [] };
+  // 狀態列只給狩獵（和按鈕回應）用，鍛造、挖礦、其他各留最新一行在下面
+  const sideStatus = { forge: '', mine: '', other: '' };
+  let logChannelView = 'all';
 
-  function setStatus(text) {
-    statusElement.textContent = text;
+  function statusChannel(text) {
+    if (/^［(鍛造|測名|合金|配方研究)］|鍛造名稱換成|已加入鍛造佇列|^已開始鍛造|^鍛造沒送出/.test(text)) return 'forge';
+    if (/^［(挖礦|修練)］|^挖礦小號/.test(text)) return 'mine';
+    if (/^［(轉移|拍賣英雄)］/.test(text)) return 'other';
+    return 'hunt';
+  }
+
+  function setStatus(text, channel = statusChannel(text)) {
     const time = new Date().toLocaleTimeString('zh-TW', { hour12: false });
-    logLines.unshift(`${time} ${text}`);
-    logLines.length = Math.min(logLines.length, LOG_LIMIT);
-    logElement.textContent = logLines.join('\n');
+    const list = logEntries[channel];
+    list.unshift({ at: Date.now(), line: `${time} ${text}` });
+    list.length = Math.min(list.length, LOG_LIMIT);
+    if (channel === 'hunt') statusElement.textContent = text;
+    else {
+      sideStatus[channel] = `${time} ${text}`;
+      renderSideStatus();
+    }
+    renderLog();
+  }
+
+  function renderSideStatus() {
+    const box = panel.querySelector('[data-role="status-side"]');
+    const lines = Object.values(sideStatus).filter(Boolean);
+    box.style.display = lines.length ? '' : 'none';
+    box.textContent = lines.join('\n');
+    box.style.whiteSpace = 'pre-line';
+  }
+
+  function renderLog() {
+    const entries = logChannelView === 'all'
+      ? Object.values(logEntries).flat().sort((first, second) => second.at - first.at)
+      : logEntries[logChannelView] || [];
+    logElement.textContent = entries.map((entry) => entry.line).join('\n');
+    panel.querySelectorAll('[data-action="log-channel"]').forEach((button) => button.toggleAttribute('data-active', button.dataset.channel === logChannelView));
   }
 
   function clickBySelector(selector) {
@@ -4047,6 +4082,7 @@
       actorLoot: optionalReport('誰拿到什麼', actorLootReport),
       alert: dashboard.alert,
       status: statusElement.textContent,
+      sideStatus: { ...sideStatus },
       location: dashboardLocationText(settings),
       heroes: dashboard.team.map((hero) => {
         const { id, name, lv, exp, fullExp, hp, fullHp, sp, fullSp, perished } = hero;
@@ -15834,6 +15870,9 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
         () => setStatus('已複製網頁黑掉紀錄'),
         () => setStatus('複製失敗，請直接選取文字複製')
       );
+    } else if (action === 'log-channel') {
+      logChannelView = event.target.dataset.channel || 'all';
+      renderLog();
     } else if (action === 'perf-refresh') {
       renderPerfLog();
     } else if (action === 'perf-copy') {
