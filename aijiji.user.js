@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         愛吉吉
 // @namespace    local.auto-clicker
-// @version      7.23
+// @version      7.24
 // @description  原地狩獵，可輔助移動到目標關卡（含子區域與地形切換）；可鍛造；體力與血條低時輔助用道具補給；統計戰鬥傷害、治療、控制、擊殺
 // @match        https://myteam.swordgale.online/*
 // @grant        none
@@ -22448,7 +22448,14 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
           continue;
         }
         if (hero.actionState) {
-          notes.push(`${hero.name} 在忙別的事`);
+          notes.push(`${hero.name} ${hero.actionState === 4 ? '在礦場' : '在忙別的事'}`);
+          continue;
+        }
+        const recipeItems = parseRecipeLoosely(job.target.recipe);
+        const estimate = recipeItems.length ? estimateForgeMinutes(job.target.type, recipeItems, hero.id) : null;
+        const hold = miningHoldsForeman(hero.id, estimate ? estimate.minutes : 30);
+        if (hold) {
+          notes.push(`${hero.name}：${hold}`);
           continue;
         }
         const freeShop = Array.from({ length: shopCount }, (_, index) => index + 1).find((shop) => !busyShops.has(shop));
@@ -29234,6 +29241,49 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     renderMiningHeroes();
   }
 
+  // 挖礦每次巡完寫下「下次收礦時間」和工頭是誰；測名（可能在別的分頁）看這個決定工頭這爐要不要開。
+  // 挖礦停了就清掉；分頁直接關掉沒清的，太久沒更新就不算數（挖礦最多 15 分鐘巡一次，收一輪可能要等好幾個 3 分鐘）
+  const MINING_COLLECT_PLAN_KEY = 'aijijiMiningCollectPlan';
+  const MINING_COLLECT_PLAN_STALE_MILLISECONDS = 45 * 60000;
+  // 工頭這爐預估做完後還要留幾分鐘才到收礦時間，才讓他開爐
+  const FOREMAN_FORGE_MARGIN_MINUTES = 3;
+  // 要收礦時工頭還在鍛造：最多等這麼久讓他做完再收，再久就這輪不帶他
+  const FOREMAN_FORGE_WAIT_MINUTES = 20;
+
+  function saveMiningCollectPlan(at, foremanIds) {
+    writeJsonStorage(MINING_COLLECT_PLAN_KEY, { at, foremen: foremanIds, savedAt: Date.now() });
+  }
+
+  // 測名用：這個工頭現在能不能開一爐 forgeMinutes 分鐘的；不能就回傳原因
+  function miningHoldsForeman(heroId, forgeMinutes) {
+    const plan = readJsonStorage(MINING_COLLECT_PLAN_KEY, null);
+    if (!plan || !plan.at || !(plan.foremen || []).includes(heroId)) return '';
+    if (Date.now() - (plan.savedAt || 0) > MINING_COLLECT_PLAN_STALE_MILLISECONDS) return '';
+    if (plan.at <= Date.now()) return '工頭要去收礦，收完再測';
+    if (plan.at > Date.now() + (forgeMinutes + FOREMAN_FORGE_MARGIN_MINUTES) * 60000) return '';
+    const time = new Date(plan.at).toLocaleTimeString('zh-TW', { hour12: false, hour: '2-digit', minute: '2-digit' });
+    return `${time} 要收礦，這爐做不完，先不開`;
+  }
+
+  // 要收礦時鍛造中的工頭（測名）：做好了就先收成品；還沒好就回傳做好的時間（太久回傳 0＝這輪不帶）
+  async function freeForgingForeman(foreman) {
+    if (foreman.actionState !== 5) return { foreman };
+    if (!canCompleteNow(foreman, Date.now())) {
+      const doneAt = serverTimeToLocal(foreman.actionCompleteTime);
+      return { foreman, waitUntil: doneAt - Date.now() <= FOREMAN_FORGE_WAIT_MINUTES * 60000 ? doneAt : 0 };
+    }
+    const completed = await requestGameApi(`${HEROES_API}/${foreman.id}/completeForge`, { method: 'POST' });
+    syncGameCompleteForge(completed, foreman.id);
+    // 成品要對回測名的紀錄（名稱、材料），讀一次裝備清單
+    try {
+      await refreshNameTestEquipments();
+    } catch (error) {
+      if (error.captchaRequired) throw error;
+    }
+    const after = (completed.heroes || []).find((hero) => hero.id === foreman.id);
+    return { foreman: { ...foreman, ...(after || {}), actionState: after ? after.actionState : 0 }, collected: true };
+  }
+
   // 工頭「平時」選修練時存這個值（地點編號都是正數）
   const FOREMAN_TRAIN_SITE = -1;
 
@@ -29557,10 +29607,25 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
         const ready = await recoverForeman(settings, foreman, data, opened, null);
         if (ready) foremen.push(ready);
       }
-      if (withForeman) foremen = await foremenFromTraining(settings, foremen, data, opened);
-      done = await collectMiningSites(settings, targets, data, opened, { foremen: withForeman ? foremen : [] });
+      if (withForeman) {
+        saveMiningCollectPlan(Date.now(), foremanIds);
+        const ready = [];
+        for (const foreman of foremen) {
+          const freed = await freeForgingForeman(foreman);
+          // 主動收不等：還在鍛造的這次不帶
+          if (!freed.waitUntil && freed.foreman.actionState !== 5) ready.push(freed.foreman);
+          else done.push(`工頭 ${foreman.name} 還在鍛造，這次不帶`);
+        }
+        foremen = await foremenFromTraining(settings, ready, data, opened);
+      }
+      done = [...done, ...(await collectMiningSites(settings, targets, data, opened, { foremen: withForeman ? foremen : [] }))];
       return `主動收礦（${siteName}）：${done.join('、') || '沒有收到'}`;
     } finally {
+      if (withForeman) {
+        // 自動挖礦在跑的話下一輪會重寫下次收礦時間
+        saveMiningCollectPlan(0, miningForemanIds(readSettingsFromPanel()));
+        wakeNameTestForForeman();
+      }
       miningRunner.manualBusy = '';
       if (activeTab === 'mining' || activeTab === 'practice') renderMiningHeroes();
       wakeMiningRunner();
@@ -30199,12 +30264,33 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
           }
         }
       };
+      let collectNow = due;
+      const waitNotes = [];
       if (due) {
+        // 工頭在測名鍛造：做好就收成品帶去；快做好就等他（這輪先不收），太久就不帶
+        for (const [index, foreman] of foremenReady.entries()) {
+          const freed = await freeForgingForeman(foreman);
+          if (cancelled()) return;
+          foremenReady[index] = freed.foreman;
+          if (freed.collected) actions.push(`工頭 ${foreman.name} 先收下鍛造的成品`);
+          if (freed.waitUntil) {
+            waits.push(freed.waitUntil);
+            collectNow = false;
+            // 不算動作：算的話 5–15 秒就再巡一次
+            waitNotes.push(`等工頭 ${foreman.name} 鍛造完再收礦`);
+          }
+        }
+      }
+      saveMiningCollectPlan(due ? now : mining.length ? Math.min(...mining.map((hero) => miningCollectAt(settings, hero, data, now))) : 0, foremanIds);
+      if (collectNow) {
         const siteForemen = await foremenFromTraining(settings, foremenReady, data, opened);
         if (cancelled()) return;
         actions.push(...(await collectMiningSites(settings, mining, data, opened, { foremen: siteForemen, byId, afterSite })));
         if (cancelled()) return;
-      } else {
+        // 收完了：工頭放回去測名
+        saveMiningCollectPlan(0, foremanIds);
+        wakeNameTestForForeman();
+      } else if (!due) {
         mining.forEach((hero) => waits.push(miningCollectAt(settings, hero, data, now)));
       }
       for (const hero of free.map((item) => byId.get(item.id)).filter((item) => !startedEarly.has(item.id))) {
@@ -30234,7 +30320,7 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
       // 有動作就很快再讀一次，看清楚新的狀態再排下一次；沒事就睡到最早該收的時間
       const next = waits.length ? Math.min(...waits) : now + MINING_WATCH_MILLISECONDS;
       const delay = actions.length ? randomGap(5000, 15000) : Math.min(Math.max(next - Date.now(), 0) + randomGap(3000, 20000), 15 * 60000);
-      miningLog(`${actions.join('、') || '都在挖或休息'}（${Math.round(delay / 1000)} 秒後再看）`);
+      miningLog(`${actions.join('、') || waitNotes.join('、') || '都在挖或休息'}（${Math.round(delay / 1000)} 秒後再看）`);
       scheduleMiningRunner(delay);
     } catch (error) {
       if (cancelled()) return;
@@ -30255,6 +30341,8 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
   // 平時修練：閒著就去修練，收礦時 foremanFromTraining 叫回來，收完閒下來再回去修練
   async function parkForeman(settings, foreman, data, opened, waits) {
     if (!foreman) return [];
+    // 平時在測名：沒事時留給測名開爐，不去修練、駐守
+    if (foremanNameTesting(foreman) && !foremanParked(data, foreman)) return [];
     const site = foremanParkSite(settings, foreman.id);
     try {
       // 掛機中的先看要不要收回來：掛太久、或改了平時的地點
@@ -30279,6 +30367,14 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
       if (error.captchaRequired) throw error;
       return [`工頭 ${foreman.name}：${error.message}`];
     }
+  }
+
+  function foremanNameTesting(foreman) {
+    return nameTestRunner.running && nameTestHeroIds(loadNameTest()).includes(foreman.id);
+  }
+
+  function wakeNameTestForForeman() {
+    if (nameTestRunner.running && !nameTestRunner.ticking) scheduleNameTest(randomGap(5000, 15000));
   }
 
   async function trainForeman(settings, foreman, data, opened) {
@@ -30506,6 +30602,7 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     miningRunner.stoppedReason = `${new Date().toLocaleTimeString('zh-TW', { hour12: false })} ${message || '已停止'}`;
     backgroundTimer.clearTimeout(miningRunner.timerId);
     releaseMiningLock();
+    localStorage.removeItem(MINING_COLLECT_PLAN_KEY);
     if (message) miningLog(message);
   }
 
@@ -30639,7 +30736,7 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
           return `<span style="display:inline-block;margin:1px 4px 1px 0;padding:0 2px 0 7px;border-radius:9px;background:#3a3420;color:#facc15">${escapeHtml(hero ? hero.name : `#${id}`)}<button data-mining-foreman-remove="${id}" title="不當工頭" style="margin-left:3px;padding:0 5px;border:0;background:none;color:#facc15;cursor:pointer">✕</button></span>`;
         })
         .join('')}</div>` : ''}
-      <div class="hint" style="margin-top:0">收礦時一個地點一個地點收：所有工頭一起先進那個地點 3 分鐘，把那裡的人全部收完（不管挖了多久）就收回工頭，再換下一個地點。工頭可以設好幾個，不能進場的（打怪、鍛造、異常…）那次就不帶；工頭不算挖礦角色。<br>每個工頭的「平時」在下面工頭那一列各自選。平時在某地駐守：沒事時待在那裡；收礦時有工頭駐守的地點先收：其他工頭先進去接手、收回駐守的工頭並讓他馬上再進去駐守，再收那裡的人（不用等 3 分鐘），收完馬上再進去挖；接手的工頭再一起去其他地點；只有一個工頭時，他會先跟著去其他地點，一輪收完才回去駐守；掛太久（超過收礦間隔）也會收回來再進去。<br>平時修練：沒事時去修練，要收礦才結束修練帶進礦場，收完再回去修練</div>`;
+      <div class="hint" style="margin-top:0">收礦時一個地點一個地點收：所有工頭一起先進那個地點 3 分鐘，把那裡的人全部收完（不管挖了多久）就收回工頭，再換下一個地點。工頭可以設好幾個，不能進場的（打怪、鍛造、異常…）那次就不帶；工頭不算挖礦角色。<br>每個工頭的「平時」在下面工頭那一列各自選。平時在某地駐守：沒事時待在那裡；收礦時有工頭駐守的地點先收：其他工頭先進去接手、收回駐守的工頭並讓他馬上再進去駐守，再收那裡的人（不用等 3 分鐘），收完馬上再進去挖；接手的工頭再一起去其他地點；只有一個工頭時，他會先跟著去其他地點，一輪收完才回去駐守；掛太久（超過收礦間隔）也會收回來再進去。<br>平時修練：沒事時去修練，要收礦才結束修練帶進礦場，收完再回去修練<br>工頭也可以拿去測名（在「自測名稱」選他）：測名中就不管平時設定，快收礦時這爐做不完就先不開，收礦時還在鍛造會等他做完（最多 ${FOREMAN_FORGE_WAIT_MINUTES} 分鐘），收完繼續測</div>`;
     box.innerHTML = data.heroes.length
       ? foremanRow + data.heroes
           .slice()
