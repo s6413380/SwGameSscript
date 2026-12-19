@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         愛吉吉
 // @namespace    local.auto-clicker
-// @version      7.34
+// @version      7.35
 // @description  原地狩獵，可輔助移動到目標關卡（含子區域與地形切換）；可鍛造；體力與血條低時輔助用道具補給；統計戰鬥傷害、治療、控制、擊殺
 // @match        https://myteam.swordgale.online/*
 // @grant        none
@@ -2777,9 +2777,54 @@
   const monitorElement = panel.querySelector('[data-role="monitor"]');
   const logElement = panel.querySelector('[data-role="log"]');
   const fieldElements = panel.querySelectorAll('[data-field]');
+  // 讀設定一秒好幾次、每次掃上千個欄位：欄位沒變就用上一次讀到的。
+  // 欄位改了一定會清掉：程式改 value／checked（每個欄位自己攔）、人打字或選（input／change 事件）
+  const settingsCache = { value: null };
+
+  function forgetSettingsCache() {
+    settingsCache.value = null;
+  }
+
+  function propertyDescriptor(element, property) {
+    for (let proto = Object.getPrototypeOf(element); proto; proto = Object.getPrototypeOf(proto)) {
+      const descriptor = Object.getOwnPropertyDescriptor(proto, property);
+      if (descriptor) return descriptor;
+    }
+    return null;
+  }
+
+  fieldElements.forEach((input) => {
+    ['value', 'checked', 'selectedIndex', 'innerHTML'].forEach((property) => {
+      const descriptor = propertyDescriptor(input, property);
+      if (!descriptor || !descriptor.set) return;
+      Object.defineProperty(input, property, {
+        configurable: true,
+        enumerable: descriptor.enumerable,
+        get() {
+          return descriptor.get.call(this);
+        },
+        set(value) {
+          descriptor.set.call(this, value);
+          forgetSettingsCache();
+        },
+      });
+    });
+  });
+  ['input', 'change'].forEach((type) => panel.addEventListener(type, forgetSettingsCache, true));
+  // 下拉選單整個換選項（innerHTML）時選到的值也會變，不會經過上面的 value
+  const settingsSelectWatcher = new MutationObserver(forgetSettingsCache);
+  fieldElements.forEach((input) => {
+    if (input.tagName === 'SELECT') settingsSelectWatcher.observe(input, { childList: true, subtree: true, attributes: true });
+  });
 
   function readSettingsFromPanel(...args) {
-    return perfTimed('readSettingsFromPanel', () => readSettingsFromPanelUntimed(...args));
+    return perfTimed('readSettingsFromPanel', () => readSettingsFromPanelCached(...args));
+  }
+
+  // 給一份新的：有些地方會改拿到的設定物件
+  function readSettingsFromPanelCached() {
+    if (!settingsCache.value) settingsCache.value = readSettingsFromPanelUntimed();
+    return { ...settingsCache.value };
   }
 
   function readSettingsFromPanelUntimed() {
@@ -2810,6 +2855,7 @@
       input.add(new Option(String(value), String(value)));
     }
     input.value = value;
+    forgetSettingsCache();
   }
 
   // 偶發問題（例如誤判沒道具）只看當下狀態列抓不到，留一段歷史方便事後對照
@@ -17321,14 +17367,16 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     // DOM 變動時重新套用（debounce，避免每個小變動都重跑）
     let pending = null;
     function observe(isEnabled) {
-      new MutationObserver(() => {
-        if (pending || !isEnabled()) return;
+      const schedule = () => {
+        if (pending || document.hidden || !isEnabled()) return;
         pending = setTimeout(() => {
           pending = null;
           // 不再檢查網址：遊戲重繪屬性數值時會把成長值一起洗掉，必須隨時補回
           perfTimed('監看：成長值', render);
         }, 100);
-      }).observe(document, { subtree: true, childList: true });
+      };
+      new MutationObserver(schedule).observe(document, { subtree: true, childList: true });
+      document.addEventListener('visibilitychange', schedule);
     }
 
     // 掛機升級時不會打開角色頁，只等 /api/heroes/{id} 的話要到下次打開才算，兩級會併成一筆跨級紀錄、不算進範圍。
@@ -27010,8 +27058,11 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
 
   function installForgeDetailEnhancer() {
     let pending = null;
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden && isEquipmentDetailPath() && readSettingsFromPanel().equipDetailEnabled) perfTimed('監看：裝備詳細', enhanceEquipmentDetails);
+    });
     new MutationObserver((mutations) => {
-      if (!isEquipmentDetailPath() || !readSettingsFromPanel().equipDetailEnabled) return;
+      if (document.hidden || !isEquipmentDetailPath() || !readSettingsFromPanel().equipDetailEnabled) return;
       const ownOnly = mutations.every((mutation) => {
         const target = mutation.target.nodeType === 1 ? mutation.target : mutation.target.parentElement;
         return target && (target.closest(`[${FORGE_DETAIL_MARK}]`) || panel.contains(target) || target.hasAttribute(FORGE_DETAIL_MARK));
