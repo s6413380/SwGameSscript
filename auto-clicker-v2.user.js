@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         愛吉吉
 // @namespace    local.auto-clicker
-// @version      7.31
+// @version      7.32
 // @description  原地狩獵，可輔助移動到目標關卡（含子區域與地形切換）；可鍛造；體力與血條低時輔助用道具補給；統計戰鬥傷害、治療、控制、擊殺
 // @match        https://myteam.swordgale.online/*
 // @grant        none
@@ -692,6 +692,8 @@
     quickRecycleTiers: '',
     quickRecyclePotentials: '',
     quickRecycleNames: '',
+    // 不管稀有度、潛能都不讓快速分解的卡
+    quickRecycleKeepNames: '',
     drawHotkey: 'D',
     drawRecycleHotkey: 'R',
     drawHotkeyItem: '英雄券',
@@ -2006,10 +2008,13 @@
         <input type="hidden" data-field="quickRecycleTiers">
         <div class="row" style="flex-wrap:wrap">潛能 <span data-grade-box="quickRecyclePotentials"></span></div>
         <input type="hidden" data-field="quickRecyclePotentials">
-        <div class="row" style="flex-wrap:wrap">不看稀有度的卡 <span data-role="recycle-names"></span></div>
-        <div class="row"><input data-role="recycle-name-input" list="aijiji-card-types" placeholder="輸入卡名或角色名，按 ＋ 或 Enter 加入" style="flex:1;min-width:0"><button data-action="recycle-name-add" style="flex:none">＋</button></div>
+        <div class="row" style="flex-wrap:wrap">不看稀有度、要分解的卡 <span data-role="recycle-names" data-list="quickRecycleNames"></span></div>
+        <div class="row"><input data-role="recycle-name-input" data-list="quickRecycleNames" list="aijiji-card-types" placeholder="輸入卡名或角色名，按 ＋ 或 Enter 加入" style="flex:1;min-width:0"><button data-action="recycle-name-add" data-list="quickRecycleNames" style="flex:none">＋</button></div>
         <input type="hidden" data-field="quickRecycleNames">
-        <div class="hint">稀有度和潛能<b>都要勾到</b>才算符合，例：稀有度勾 C～F、潛能勾 S～F＝稀有度 C 以下、潛能 S 以下的卡都能快速分解。「不看稀有度的卡」名單裡的卡（比卡名或角色名）稀有度沒勾也行，潛能還是要勾到；名單外的卡照勾選算。符合的卡「快速分解」才按得下去：按一下就替你按遊戲的「回收」和放生視窗的「確認」；不符合的灰掉，要分解就用遊戲自己的按鈕</div>
+        <div class="row" style="flex-wrap:wrap">不看稀有度、不分解的卡 <span data-role="recycle-names" data-list="quickRecycleKeepNames"></span></div>
+        <div class="row"><input data-role="recycle-name-input" data-list="quickRecycleKeepNames" list="aijiji-card-types" placeholder="輸入卡名或角色名，按 ＋ 或 Enter 加入" style="flex:1;min-width:0"><button data-action="recycle-name-add" data-list="quickRecycleKeepNames" style="flex:none">＋</button></div>
+        <input type="hidden" data-field="quickRecycleKeepNames">
+        <div class="hint">稀有度和潛能<b>都要勾到</b>才算符合，例：稀有度勾 C～F、潛能勾 S～F＝稀有度 C 以下、潛能 S 以下的卡都能快速分解。「要分解的卡」名單裡的卡（比卡名或角色名）稀有度沒勾也行，潛能還是要勾到；「不分解的卡」名單裡的卡不管稀有度、潛能都不能快速分解（同一張卡只會在其中一個名單）；名單外的卡照勾選算。符合的卡「快速分解」才按得下去：按一下就替你按遊戲的「回收」和放生視窗的「確認」；不符合的灰掉，要分解就用遊戲自己的按鈕</div>
         <div class="row">抽卡快捷鍵<input data-field="drawHotkey" style="width:40px;flex:none">快速分解快捷鍵<input data-field="drawRecycleHotkey" style="width:40px;flex:none"></div>
         <div class="row">快捷鍵抽的道具<input data-field="drawHotkeyItem" placeholder="英雄券" style="flex:1;min-width:0"></div>
         <div class="hint">在遊戲物品頁按抽卡快捷鍵＝替你按那個道具的「使用」；上一張的「獲得英雄」視窗還開著時，先替你按「確定」關掉，再按一次才抽下一張。快速分解快捷鍵只在視窗開著、而且符合條件時有用。留空＝不用快捷鍵；在輸入框打字時不會觸發</div>
@@ -15472,9 +15477,10 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     } else if (action === 'player-watch') {
       watchPlayer(Number(event.target.dataset.playerId || panel.querySelector('[data-role="player-id"]').value.trim()));
     } else if (action === 'recycle-name-add') {
-      addRecycleName();
+      addRecycleName(event.target.dataset.list);
     } else if (action === 'recycle-name-remove') {
-      removeRecycleName(event.target.closest('[data-name]').dataset.name);
+      const chip = event.target.closest('[data-name]');
+      removeRecycleName(chip.dataset.list, chip.dataset.name);
     } else if (action === 'player-unwatch') {
       unwatchPlayer(Number(event.target.dataset.playerId));
     } else if (action === 'draw-clear') {
@@ -18083,8 +18089,10 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     const tiers = gradeList(settings.quickRecycleTiers);
     const potentials = gradeList(settings.quickRecyclePotentials);
     const names = nameList(settings.quickRecycleNames);
+    const keepNames = nameList(settings.quickRecycleKeepNames);
     const tier = String(hero.tier || '').toUpperCase();
     const potential = String(hero.potential || '').toUpperCase();
+    if (keepNames.includes(hero.name) || keepNames.includes(hero.type)) return ['在「不分解的卡」名單裡'];
     const problems = [];
     const listed = names.includes(hero.name) || names.includes(hero.type);
     if (!listed && !tiers.includes(tier)) problems.push(`稀有度 ${tier || '?'} 沒勾（現在勾的：${tiers.join('、') || '沒有'}）`);
@@ -18124,42 +18132,50 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
   }
 
   // 「不看稀有度的卡」一張一張加進清單，存回同一個用「、」連起來的設定
+  const RECYCLE_NAME_LISTS = ['quickRecycleNames', 'quickRecycleKeepNames'];
+
   function renderRecycleNames() {
-    const box = panel.querySelector('[data-role="recycle-names"]');
-    if (!box) return;
-    const names = nameList(recycleNamesText());
-    box.innerHTML = names.length
-      ? names
-          .map(
-            (name) =>
-              `<span style="display:inline-flex;align-items:center;gap:2px;margin:2px 6px 2px 0;padding:0 2px 0 8px;border:1px solid #44444c;border-radius:10px">${escapeHtml(name)}<button data-action="recycle-name-remove" data-name="${escapeHtml(name)}" title="移除" style="flex:none;padding:0 5px;border:none;background:none;color:#aaa;cursor:pointer">×</button></span>`
-          )
-          .join('')
-      : '<span style="color:#888">（還沒加）</span>';
+    panel.querySelectorAll('[data-role="recycle-names"]').forEach((box) => {
+      const field = box.dataset.list;
+      const names = nameList(recycleNamesText(field));
+      box.innerHTML = names.length
+        ? names
+            .map(
+              (name) =>
+                `<span style="display:inline-flex;align-items:center;gap:2px;margin:2px 6px 2px 0;padding:0 2px 0 8px;border:1px solid #44444c;border-radius:10px">${escapeHtml(name)}<button data-action="recycle-name-remove" data-list="${field}" data-name="${escapeHtml(name)}" title="移除" style="flex:none;padding:0 5px;border:none;background:none;color:#aaa;cursor:pointer">×</button></span>`
+            )
+            .join('')
+        : '<span style="color:#888">（還沒加）</span>';
+    });
   }
 
-  function addRecycleName() {
-    const input = panel.querySelector('[data-role="recycle-name-input"]');
+  // 同一張卡只放一個名單：加進這邊就從另一邊拿掉，免得要分解又不分解
+  function addRecycleName(field) {
+    const input = panel.querySelector(`[data-role="recycle-name-input"][data-list="${field}"]`);
+    if (!input) return;
     const added = nameList(input.value);
     if (!added.length) return;
-    const names = nameList(recycleNamesText());
+    const names = nameList(recycleNamesText(field));
     added.forEach((name) => {
       if (!names.includes(name)) names.push(name);
     });
     input.value = '';
-    saveRecycleNames(names);
+    RECYCLE_NAME_LISTS.filter((other) => other !== field).forEach((other) => {
+      setPanelField(other, nameList(recycleNamesText(other)).filter((name) => !added.includes(name)).join('、'));
+    });
+    saveRecycleNames(field, names);
   }
 
-  function removeRecycleName(name) {
-    saveRecycleNames(nameList(recycleNamesText()).filter((existing) => existing !== name));
+  function removeRecycleName(field, name) {
+    saveRecycleNames(field, nameList(recycleNamesText(field)).filter((existing) => existing !== name));
   }
 
-  function recycleNamesText() {
-    return panel.querySelector('[data-field="quickRecycleNames"]').value;
+  function recycleNamesText(field) {
+    return panel.querySelector(`[data-field="${field}"]`).value;
   }
 
-  function saveRecycleNames(names) {
-    setPanelField('quickRecycleNames', names.join('、'));
+  function saveRecycleNames(field, names) {
+    setPanelField(field, names.join('、'));
     renderRecycleNames();
   }
 
@@ -18253,7 +18269,7 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     const problems = hero ? recycleMismatch(settings, hero) : [];
     const allowed = Boolean(hero) && problems.length === 0;
     let quick = dialog.querySelector('[data-quick-recycle]');
-    const key = `${hero ? hero.id : ''}|${allowed}|${settings.quickRecycleTiers}|${settings.quickRecyclePotentials}|${settings.quickRecycleNames}`;
+    const key = `${hero ? hero.id : ''}|${allowed}|${settings.quickRecycleTiers}|${settings.quickRecyclePotentials}|${settings.quickRecycleNames}|${settings.quickRecycleKeepNames}`;
     if (quick && quick.dataset.key === key) return;
     const reason = !hero
       ? '讀不到這張卡的稀有度、潛能（遊戲視窗格式變了？），請用遊戲的「回收」'
@@ -31063,7 +31079,7 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
   });
 
   panel.addEventListener('keydown', (event) => {
-    if (event.key === 'Enter' && event.target.dataset && event.target.dataset.role === 'recycle-name-input') addRecycleName();
+    if (event.key === 'Enter' && event.target.dataset && event.target.dataset.role === 'recycle-name-input') addRecycleName(event.target.dataset.list);
     if (event.key === 'Enter' && event.target.dataset && (event.target.dataset.forgeName || event.target.dataset.forgeTypeName)) event.target.blur();
   });
 
