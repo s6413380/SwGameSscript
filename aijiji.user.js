@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         愛吉吉
 // @namespace    local.auto-clicker
-// @version      7.32
+// @version      7.34
 // @description  原地狩獵，可輔助移動到目標關卡（含子區域與地形切換）；可鍛造；體力與血條低時輔助用道具補給；統計戰鬥傷害、治療、控制、擊殺
 // @match        https://myteam.swordgale.online/*
 // @grant        none
@@ -238,6 +238,13 @@
   // 這個瀏覽器登入過的帳號名稱：裝備的「鍛造玩家」不是這些人，就不是在這裡鍛造的
   // （市場買來的、別人送的，鍛造英雄常常跟自己的角色同名，例如都是卡片預設名稱）。rememberProfile 很早就會用到，放前面
   const OWN_NICKNAMES_KEY = 'aijijiOwnNicknames';
+  // 每讀一次裝備清單要對上萬次「是不是自己做的」，暱稱清單幾乎不變，記在記憶體
+  const ownNicknamesCache = { at: 0, names: [] };
+  // 只讀不改的大紀錄：內容沒變就沿用上次解析好的（每次 JSON.parse 鍛造材料要 30ms 以上）
+  const storageSnapshots = new Map();
+  const forgeMaterialsCache = { raws: [], map: null };
+  // 補不回配方的裝備：鍛造時間紀錄和配方紀錄都沒變時不用再試（每次讀裝備清單都重算很慢）
+  const restoreTried = { key: '', ids: new Set() };
   // 測名可能開在別的分頁：挖礦看這個才知道工頭正在測名（until＝那個分頁下次會來看的時間）
   const NAME_TEST_ALIVE_KEY = 'aijijiNameTestAlive';
   // 開爐時沒記到的成品事後補配方：做好後超過這麼久才收的不補（裝備清單讀到就會跑，放前面免得載入中用到還沒宣告）
@@ -284,6 +291,11 @@
   // 用條件挑：每個部位各一組條件，欄位名稱 equipRule<Weapon>MinAtk／MaxAtk 這樣，每項都是下限～上限（0＝不限）
   const EQUIP_RULE_STATS = [['Atk', 'atk', '攻擊'], ['Def', 'def', '防禦'], ['Int', 'int', '智力'], ['Lck', 'lck', '幸運'], ['Wgt', 'wgt', '重量']];
   const equipRuleView = { part: 'weapon' };
+  // 物品頁「勾選屬性符合」：跟換裝的用條件挑一樣每項填下限～上限（0＝不限），欄位 pickStatMinAtk／pickStatMaxAtk
+  const PICK_RANGE_STATS = [
+    ['Atk', 'atk', '攻擊'], ['Def', 'def', '防禦'], ['Int', 'int', '智力'], ['Lck', 'lck', '幸運'], ['Wgt', 'wgt', '重量'],
+    ['Dur', 'dur', '耐久'], ['FullDur', 'fullDur', '耐久上限'], ['Total', 'total', '攻防智幸合計'], ['Recycle', 'recyclePrice', '鍊金價'], ['Slots', 'fullSlots', '孔'],
+  ];
 
   function equipRuleKey(partId, name) {
     return `equipRule${partId[0].toUpperCase()}${partId.slice(1)}${name}`;
@@ -709,6 +721,7 @@
     pickLowDurMax: 100,
     // 用屬性勾選：「攻<300 幸≤10」這種條件，全部符合才勾；pickStatBase＝換算成普通品質再比
     pickStatRule: '',
+    ...Object.fromEntries(PICK_RANGE_STATS.flatMap(([name]) => [[`pickStatMin${name}`, 0], [`pickStatMax${name}`, 0]])),
     pickStatBase: false,
     // 上面「品質、類型、名稱」以前勾的常常忘了還在，預設不套用，要自己勾
     pickStatUseGroups: false,
@@ -1754,9 +1767,12 @@
       <div class="row"><button data-action="pick-sell-marked" style="font-weight:bold">勾選 💰 要賣的＋🧪 測名</button><span data-role="sell-marked-count" class="hint" style="flex:1"></span></div>
       <div class="hint">輔助鍛造用途選「賣」的角色做出來的裝備會輔助標 💰（背包表格名稱前也看得到）；在裝備詳細資料也能手動按「💰 標記要賣」。測名做出來的（🧪）也一起勾，想留的先按 🔒。勾好再用遊戲的鍊金或販賣，鎖定、穿在身上的不會勾</div>
       <div class="row"><button data-action="pick-low-dur" style="font-weight:bold">勾選耐久低於</button>${numberInput('pickLowDurMax', 'min="1" style="flex:none;width:70px"')}<span class="hint" style="flex:1">的裝備（沒鎖定、沒穿在身上）</span></div>
-      <div class="row"><button data-action="pick-stat" style="font-weight:bold">勾選屬性符合</button><input data-field="pickStatRule" placeholder="例：攻<300 幸≤10" style="flex:1;min-width:0"></div>
+      <div class="subhead">勾選屬性符合</div>
+      <div class="row" style="flex-wrap:wrap">${PICK_RANGE_STATS.map(([name, , label]) => `<span style="white-space:nowrap">${label} ${numberInput(`pickStatMin${name}`, 'min="0" style="flex:none;width:52px"')}～${numberInput(`pickStatMax${name}`, 'min="0" style="flex:none;width:52px"')}</span>`).join(' ')}<span class="hint" style="margin:0">0＝不限，兩邊都算（幸運 0～1999＝幸運 1999 以下）</span></div>
       <label class="row"><input data-field="pickStatBase" type="checkbox" style="flex:none;width:auto"> 換算成普通品質再比（不同品質一起比）</label>
       <label class="row"><input data-field="pickStatUseGroups" type="checkbox" style="flex:none;width:auto"> 也要符合上面勾的品質、類型、名稱</label>
+      <div data-role="pick-stat-preview" class="hint"></div>
+      <div class="row"><button data-action="pick-stat-preview">看符合的裝備</button><button data-action="pick-stat" style="font-weight:bold">勾選屬性符合</button></div>
       <div class="hint">可用：攻 防 智 幸 重 耐（目前耐久）耐久上限 孔 合計（攻防智幸）鍊金價；符號 ≥ ≤ &gt; &lt; =，也可以寫「攻300以上」；寫好幾個＝全部都要符合。鎖定、穿在身上的不勾</div>
       <fieldset class="group">
         <legend>背包表格</legend>
@@ -3920,7 +3936,10 @@
   function rememberProfile(profile) {
     dashboard.profile = { id: profile.id, nickname: profile.nickname, money: profile.money };
     const nicknames = ownNicknames();
-    if (profile.nickname && !nicknames.includes(profile.nickname)) writeJsonStorage(OWN_NICKNAMES_KEY, [...nicknames, profile.nickname]);
+    if (profile.nickname && !nicknames.includes(profile.nickname)) {
+      writeJsonStorage(OWN_NICKNAMES_KEY, [...nicknames, profile.nickname]);
+      ownNicknamesCache.at = 0;
+    }
     noticeProfileTeammate(profile);
     renderAppName();
     renderLowProfilePersonality();
@@ -15784,6 +15803,8 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
       pickLowDurability(readSettingsFromPanel());
     } else if (action === 'pick-stat') {
       pickByStats(readSettingsFromPanel());
+    } else if (action === 'pick-stat-preview') {
+      previewPickByStats(readSettingsFromPanel());
     } else if (action === 'quality-pick-stop') {
       if (qualityPick.running) qualityPick.runId++;
     } else if (action === 'growth-sync-now') {
@@ -17718,27 +17739,92 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     return stats;
   }
 
-  function matchesStatConditions(stats, conditions) {
-    return conditions.every(({ field, operator, value }) => {
-      const actual = stats[field];
-      if (operator === '≥') return actual >= value;
-      if (operator === '≤') return actual <= value;
-      if (operator === '>') return actual > value;
-      if (operator === '<') return actual < value;
-      return Math.round(actual) === value;
-    });
+  // 7.33 以前的文字條件（攻<300 幸≤10）搬到新的下限～上限欄位，搬一次；數值都是整數，<300 就是最多 299
+  function migratePickStatRule() {
+    const settings = readSettingsFromPanel();
+    const rule = String(settings.pickStatRule || '').trim();
+    if (!rule || pickRangeLimits(settings).length) return;
+    let conditions;
+    try {
+      conditions = parseStatPickRule(rule);
+    } catch {
+      return;
+    }
+    const values = {};
+    for (const { field, operator, value } of conditions) {
+      const entry = PICK_RANGE_STATS.find(([, stat]) => stat === field);
+      if (!entry) return;
+      const name = entry[0];
+      if (operator === '≥' || operator === '=') values[`pickStatMin${name}`] = value;
+      if (operator === '>') values[`pickStatMin${name}`] = Math.floor(value) + 1;
+      if (operator === '≤' || operator === '=') values[`pickStatMax${name}`] = value;
+      if (operator === '<') values[`pickStatMax${name}`] = Math.ceil(value) - 1;
+    }
+    // 0＝不限：「幸<1」這種搬過來會變成不限，不搬，留給人自己填
+    if (Object.entries(values).some(([key, value]) => value <= 0 && key.startsWith('pickStatMax'))) return;
+    Object.entries(values).forEach(([key, value]) => setPanelField(key, value));
+    setPanelField('pickStatRule', '');
+  }
+
+  function pickRangeLimits(settings) {
+    return PICK_RANGE_STATS.map(([name, stat, label]) => ({ stat, label, min: Number(settings[`pickStatMin${name}`]) || 0, max: Number(settings[`pickStatMax${name}`]) || 0 })).filter(
+      ({ min, max }) => min > 0 || max > 0
+    );
+  }
+
+  function pickRangeLabel(limits, settings) {
+    const parts = limits.map(({ label, min, max }) => (min && max ? `${label} ${min}～${max}` : min ? `${label}≥${min}` : `${label}≤${max}`));
+    return parts.join(' ') + (settings.pickStatBase ? '（普通品質）' : '');
+  }
+
+  // 沒過的那一項（空字串＝都過）
+  function pickRangeShortfall(stats, limits) {
+    for (const { stat, label, min, max } of limits) {
+      const value = stats[stat];
+      if (min > 0 && value < min) return `${label} ${Math.round(value)} < ${min}`;
+      if (max > 0 && value > max) return `${label} ${Math.round(value)} > ${max}`;
+    }
+    return '';
+  }
+
+  // 設好條件先看整個背包有哪些符合（不限畫面這一頁），確定了再去勾
+  async function previewPickByStats(settings) {
+    const box = panel.querySelector('[data-role="pick-stat-preview"]');
+    const limits = pickRangeLimits(settings);
+    if (!limits.length) {
+      box.textContent = '還沒填條件：至少填一項最少或最多';
+      return;
+    }
+    let equipments;
+    try {
+      equipments = (await requestGameApi(EQUIPMENTS_API)).equipments || [];
+    } catch (error) {
+      box.textContent = `讀取裝備清單失敗（${error.message}）`;
+      return;
+    }
+    const selections = pickSelections(settings);
+    const locked = new Set([...lockedEquipmentIds(), ...readJsonStorage(EQUIP_LOCK_SCRIPT_KEY, []).map(Number)]);
+    const usable = equipments.filter((equipment) => !locked.has(Number(equipment.id)) && !equipment.equipped);
+    const grouped = settings.pickStatUseGroups ? usable.filter((equipment) => matchesPick(equipment, selections)) : usable;
+    const matched = grouped.filter((equipment) => !pickRangeShortfall(equipmentPickStats(equipment, settings.pickStatBase), limits));
+    const byType = new Map();
+    matched.forEach((equipment) => byType.set(equipment.type, [...(byType.get(equipment.type) || []), equipment]));
+    const stat = (equipment) => `攻 ${equipment.atk} 防 ${equipment.def} 智 ${equipment.int} 幸 ${equipment.lck} 重 ${equipment.wgt} 耐 ${equipment.dur}/${equipment.fullDur}`;
+    box.innerHTML = matched.length
+      ? `背包沒鎖、沒穿的 ${usable.length} 件，符合 ${escapeHtml(pickRangeLabel(limits, settings))} 的 <b style="color:#4ade80">${matched.length}</b> 件：${[...byType.entries()]
+          .map(([type, list]) => `<div>・${escapeHtml(type)} ${list.length} 件（例：${escapeHtml(`${list[0].quality} ${list[0].name}`)} ${stat(list[0])}）</div>`)
+          .join('')}<div>按「勾選屬性符合」只勾遊戲畫面這一頁的，其他頁換頁再按</div>`
+      : `背包沒鎖、沒穿的 ${usable.length} 件，<b style="color:#f87171">沒有符合</b> ${escapeHtml(pickRangeLabel(limits, settings))}${settings.pickStatUseGroups ? '（也要符合上面勾的品質、類型、名稱）' : ''}`;
   }
 
   async function pickByStats(settings) {
     if (qualityPick.running) return;
-    let conditions;
-    try {
-      conditions = parseStatPickRule(settings.pickStatRule);
-    } catch (error) {
-      setStatus(`屬性條件：${error.message}`);
+    const limits = pickRangeLimits(settings);
+    if (!limits.length) {
+      setStatus('屬性條件：還沒填，至少填一項最少或最多');
       return;
     }
-    const label = conditions.map(({ name, operator, value }) => `${name}${operator}${value}`).join(' ') + (settings.pickStatBase ? '（普通品質）' : '');
+    const label = pickRangeLabel(limits, settings);
     const runId = ++qualityPick.runId;
     qualityPick.running = true;
     try {
@@ -17754,12 +17840,14 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
       const locked = new Set([...lockedEquipmentIds(), ...readJsonStorage(EQUIP_LOCK_SCRIPT_KEY, []).map(Number)]);
       const byId = new Map(rows.equipments.map((equipment) => [Number(equipment.id), equipment]));
       // 一件都沒勾到時，要說得出每件是被哪個條件擋掉的
-      const skipped = { 讀不到裝備資料: 0, 已經勾了: 0, 鎖定: 0, 穿在身上: 0, 不符合品質類型名稱: 0, 不符合屬性條件: 0 };
+      const skipped = { 讀不到裝備資料: 0, 畫面和資料對不上: 0, 已經勾了: 0, 鎖定: 0, 穿在身上: 0, 不符合品質類型名稱: 0, 不符合屬性條件: 0 };
       const targets = rows.filter((row) => {
         const id = rowEquipmentId(row.element);
         const equipment = byId.get(id);
         const reason = !equipment
           ? '讀不到裝備資料'
+          : (row.name && row.name !== equipment.name) || (row.quality && row.quality !== equipment.quality)
+            ? '畫面和資料對不上'
           : isBoxChecked(row.checkbox)
             ? '已經勾了'
             : locked.has(id)
@@ -17768,7 +17856,7 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
                 ? '穿在身上'
                 : groupText && !matchesPick(row, selections)
                   ? '不符合品質類型名稱'
-                  : !matchesStatConditions(equipmentPickStats(equipment, settings.pickStatBase), conditions)
+                  : pickRangeShortfall(equipmentPickStats(equipment, settings.pickStatBase), limits)
                     ? '不符合屬性條件'
                     : '';
         if (reason) skipped[reason]++;
@@ -19269,7 +19357,7 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     const quantity = recipe.reduce((sum, [, count]) => sum + count, 0);
     if (!quantity) return null;
     const efficiency = heroId ? forgeEfficiencyOf(heroId) : null;
-    const rows = readJsonStorage(FORGE_DURATIONS_KEY, [])
+    const rows = storageSnapshot(FORGE_DURATIONS_KEY, [])
       .filter((entry) => entry.minutes > 0 && entry.quantity > 0)
       .map((entry) => ({ ...entry, efficiency: Number(entry.efficiency) || forgeEfficiencyOf(entry.heroId) }));
     if (!rows.length) return null;
@@ -19363,8 +19451,10 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
   // 完成當下沒對上的（角色身上同名舊裝備、請求失敗、在沒裝腳本的地方按完成），之後讀到裝備清單再補對
   // 舊版一個角色只存一筆（物件），新版是陣列
   function ownNicknames() {
+    if (Date.now() - ownNicknamesCache.at < 10000) return ownNicknamesCache.names;
     const names = readJsonStorage(OWN_NICKNAMES_KEY, []);
-    return Array.isArray(names) ? names : [];
+    Object.assign(ownNicknamesCache, { at: Date.now(), names: Array.isArray(names) ? names : [] });
+    return ownNicknamesCache.names;
   }
 
   // 還不知道自己是誰、或裝備沒寫鍛造玩家時不擋，照舊用英雄名稱和時間對
@@ -19379,9 +19469,10 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
   // 舊版把別人做的裝備（同名鍛造英雄）對上自己某一爐的配方：看到就刪掉
   function dropForeignForgeMaterials(equipments) {
     if (!ownNicknames().length) return;
-    const saved = readJsonStorage(OWN_FORGE_MATERIALS_KEY, {});
-    const foreign = equipments.filter((equipment) => equipment && saved[equipment.id] && !craftedHere(equipment, saved[equipment.id].by));
+    const view = storageSnapshot(OWN_FORGE_MATERIALS_KEY, {});
+    const foreign = equipments.filter((equipment) => equipment && view[equipment.id] && !craftedHere(equipment, view[equipment.id].by));
     if (!foreign.length) return;
+    const saved = readJsonStorage(OWN_FORGE_MATERIALS_KEY, {});
     foreign.forEach((equipment) => delete saved[equipment.id]);
     writeJsonStorage(OWN_FORGE_MATERIALS_KEY, saved);
   }
@@ -19398,7 +19489,11 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
 
   function matchPendingForgesUntimed(equipments) {
     const pending = readJsonStorage(FORGE_PENDING_KEY, {});
-    const saved = readJsonStorage(OWN_FORGE_MATERIALS_KEY, {});
+    if (!Object.keys(pending).length) return false;
+    // 大部分時候沒有對上的：先用解析好的那份比，真的對上了才讀一份來改
+    const view = storageSnapshot(OWN_FORGE_MATERIALS_KEY, {});
+    let saved = null;
+    const recorded = (id) => Boolean((saved || view)[id]);
     const matched = [];
     let changed = false;
     Object.keys(pending).forEach((heroId) => {
@@ -19407,13 +19502,14 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
         // 同一個角色一次只能做一爐：這爐的成品在下一爐開工之前就做好了，用這段時間分開同名的成品
         const nextStart = index + 1 < forges.length ? forges[index + 1].time : Infinity;
         const equipment = equipments
-          .filter((item) => item && item.name === forge.name && !saved[item.id] && (!forge.type || item.type === forge.type))
+          .filter((item) => item && item.name === forge.name && !recorded(item.id) && (!forge.type || item.type === forge.type))
           .filter((item) => !forge.heroName || !item.crafterHeroName || item.crafterHeroName === forge.heroName)
           .filter((item) => craftedHere(item, forge.by))
           // 修練也走 completeAction，同名的舊裝備不能算成這次做的
           .filter((item) => !item.craftedTime || (Date.parse(item.craftedTime) >= forge.time - 60000 && Date.parse(item.craftedTime) <= nextStart + 60000))
           .sort((first, second) => first.id - second.id)[0];
         if (!equipment) return Date.now() - forge.time < FORGE_PENDING_MAX_AGE;
+        if (!saved) saved = readJsonStorage(OWN_FORGE_MATERIALS_KEY, {});
         saved[equipment.id] = {
           materials: forge.materials,
           time: equipment.craftedTime || new Date().toISOString(),
@@ -19446,17 +19542,28 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
   function restoreLostForgeMaterials(equipments) {
     // 資料庫開好之前讀到的紀錄是空的，會把每一件都當成漏掉的
     if (!bigStorage.db && !bigStorage.failed) return;
-    const log = readJsonStorage(FORGE_DURATIONS_KEY, [])
+    const triedKey = `${rawStorage(FORGE_DURATIONS_KEY)}\u0000${rawStorage(OWN_FORGE_MATERIALS_KEY)}`;
+    if (restoreTried.key !== triedKey) Object.assign(restoreTried, { key: triedKey, ids: new Set() });
+    const log = storageSnapshot(FORGE_DURATIONS_KEY, [])
       .map((entry) => ({ ...entry, startedAt: Date.parse(entry.start) }))
       .filter((entry) => Number.isFinite(entry.startedAt) && Array.isArray(entry.materials))
       .sort((first, second) => first.startedAt - second.startedAt);
     if (!log.length) return;
     const known = readForgeMaterials();
-    const saved = readJsonStorage(OWN_FORGE_MATERIALS_KEY, {});
+    const view = storageSnapshot(OWN_FORGE_MATERIALS_KEY, {});
     const lost = equipments.filter(
-      (item) => item && item.crafterHeroName && craftedHere(item) && !known.has(String(item.id)) && !saved[item.id] && Date.parse(item.craftedTime) >= log[0].startedAt - 60000
+      (item) =>
+        item &&
+        item.crafterHeroName &&
+        !restoreTried.ids.has(item.id) &&
+        craftedHere(item) &&
+        !known.has(String(item.id)) &&
+        !view[item.id] &&
+        Date.parse(item.craftedTime) >= log[0].startedAt - 60000
     );
     if (!lost.length) return;
+    lost.forEach((item) => restoreTried.ids.add(item.id));
+    const saved = readJsonStorage(OWN_FORGE_MATERIALS_KEY, {});
     const heroNames = new Map(forgeHeroes.map((hero) => [Number(hero.id), hero.name]));
     const nextStarts = new Map();
     const lastOfHero = new Map();
@@ -19519,6 +19626,16 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
 
   function readJsonStorage(key, fallback) {
     return perfTimed(`讀 ${key}`, () => readJsonStorageUntimed(key, fallback));
+  }
+
+  // 只讀用：回傳的東西大家共用，不能改（要改就用 readJsonStorage 讀一份新的）
+  function storageSnapshot(key, fallback) {
+    const raw = rawStorage(key);
+    const cached = storageSnapshots.get(key);
+    if (cached && cached.raw === raw) return cached.value;
+    const value = readJsonStorage(key, fallback);
+    storageSnapshots.set(key, { raw, value });
+    return value;
   }
 
   function readJsonStorageUntimed(key, fallback) {
@@ -19812,6 +19929,8 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
   }
 
   function rememberForgedEquipmentsUntimed(equipments) {
+    const view = storageSnapshot(FORGED_EQUIPMENTS_KEY, {});
+    if (!equipments.some((equipment) => equipment.crafterHeroName && (!view[equipment.id] || (!view[equipment.id].name && equipment.name)))) return;
     const saved = readJsonStorage(FORGED_EQUIPMENTS_KEY, {});
     let changed = false;
     equipments.forEach((equipment) => {
@@ -19857,7 +19976,15 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     return perfTimed('readForgeMaterials', () => readForgeMaterialsUntimed(...args));
   }
 
+  // 三個來源都沒變就用上次整理好的（呼叫的地方都只讀）
   function readForgeMaterialsUntimed() {
+    const raws = [OWN_FORGE_MATERIALS_KEY, 'sgoBase.forgeMaterials', 'sgoEquipToolsForgeLog'].map(rawStorage);
+    if (forgeMaterialsCache.map && raws.every((raw, index) => raw === forgeMaterialsCache.raws[index])) return forgeMaterialsCache.map;
+    Object.assign(forgeMaterialsCache, { raws, map: buildForgeMaterials() });
+    return forgeMaterialsCache.map;
+  }
+
+  function buildForgeMaterials() {
     const byEquipment = new Map();
     const dropped = new Set();
     [OWN_FORGE_MATERIALS_KEY, 'sgoBase.forgeMaterials'].forEach((key) => {
@@ -32483,6 +32610,7 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
   // 用到的常數在檔案後段才定義，要等全部載入完才裝
   installItemTableHelpers();
   installPageReport();
+  migratePickStatRule();
   refreshAreaList();
   renderCombatStats();
   seedSkillDex();
