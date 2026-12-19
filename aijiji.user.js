@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         愛吉吉
 // @namespace    local.auto-clicker
-// @version      7.29
+// @version      7.31
 // @description  原地狩獵，可輔助移動到目標關卡（含子區域與地形切換）；可鍛造；體力與血條低時輔助用道具補給；統計戰鬥傷害、治療、控制、擊殺
 // @match        https://myteam.swordgale.online/*
 // @grant        none
@@ -238,6 +238,8 @@
   // 這個瀏覽器登入過的帳號名稱：裝備的「鍛造玩家」不是這些人，就不是在這裡鍛造的
   // （市場買來的、別人送的，鍛造英雄常常跟自己的角色同名，例如都是卡片預設名稱）。rememberProfile 很早就會用到，放前面
   const OWN_NICKNAMES_KEY = 'aijijiOwnNicknames';
+  // 測名可能開在別的分頁：挖礦看這個才知道工頭正在測名（until＝那個分頁下次會來看的時間）
+  const NAME_TEST_ALIVE_KEY = 'aijijiNameTestAlive';
   // 開爐時沒記到的成品事後補配方：做好後超過這麼久才收的不補（裝備清單讀到就會跑，放前面免得載入中用到還沒宣告）
   const FORGE_RESTORE_LATE_MINUTES = 30;
   // 紀錄分開存：鍛造、挖礦一直在寫，混在一起狩獵為什麼停住的那行很快就被擠掉
@@ -18192,12 +18194,12 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     button.click();
   }
 
-  async function waitForElement(find, timeout) {
+  async function waitForElement(find, timeout, interval = 100) {
     const end = Date.now() + timeout;
     while (Date.now() < end) {
       const found = find();
       if (found) return found;
-      await wait(100);
+      await wait(interval);
     }
     return null;
   }
@@ -18288,7 +18290,7 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     drawDialogPending = setTimeout(() => {
       drawDialogPending = null;
       perfTimed('監看：抽卡視窗', decorateDrawDialog);
-    }, 150);
+    }, 40);
   }
 
   async function runQuickRecycle(dialog) {
@@ -18300,14 +18302,15 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     quickRecycle.busy = true;
     try {
       pressButton(recycleButton);
-      const confirm = await waitForElement(() => gameDialog(/^放生/), 5000);
+      // 放生視窗一出現就按：連抽連分解時每張省下快半秒
+      const confirm = await waitForElement(() => gameDialog(/^放生/), 5000, 20);
       const confirmButton = confirm && buttonByText(confirm, '確認');
       if (!confirmButton) {
         showToast('沒看到放生確認視窗，請自己按');
         return;
       }
-      // 放生視窗讓它出現一下再按，看得到發生了什麼
-      await wait(randomGap(300, 700));
+      // 留一點點時間讓遊戲把確認按鈕的事件接好，太快按會沒反應
+      await wait(randomGap(60, 140));
       pressButton(confirmButton);
       logItemUse(`［抽卡］快速分解 ${cardText(hero)}`);
     } finally {
@@ -22423,6 +22426,7 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
 
   function scheduleNameTest(delay) {
     backgroundTimer.clearTimeout(nameTestRunner.timerId);
+    if (nameTestRunner.running) writeJsonStorage(NAME_TEST_ALIVE_KEY, { tab: tabKey, until: Date.now() + delay });
     const runId = nameTestRunner.runId;
     nameTestRunner.timerId = backgroundTimer.setTimeout(() => {
       if (runId === nameTestRunner.runId) nameTestTick();
@@ -22447,10 +22451,13 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     nameTestRunner.runId++;
     nameTestRunner.failures = 0;
     nameTestLog('開始測名');
+    writeJsonStorage(NAME_TEST_ALIVE_KEY, { tab: tabKey, until: Date.now() + 120000 });
     nameTestTick();
   }
 
   function stopNameTest(message) {
+    const alive = readJsonStorage(NAME_TEST_ALIVE_KEY, null);
+    if (alive && alive.tab === tabKey) localStorage.removeItem(NAME_TEST_ALIVE_KEY);
     nameTestRunner.running = false;
     nameTestRunner.runId++;
     backgroundTimer.clearTimeout(nameTestRunner.timerId);
@@ -30453,6 +30460,17 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     if (!foreman) return [];
     // 平時在測名：沒事時留給測名開爐，不去修練、駐守
     if (foremanNameTesting(foreman)) {
+      if (foreman.actionState === 7 && foremanTrains(settings, foreman) && canCompleteNow(foreman, Date.now())) {
+        try {
+          const pageHero = await openGameHeroPage(foreman, opened);
+          await completeMiningAction(settings, pageHero, data, 'train');
+        } catch (error) {
+          if (error.captchaRequired) throw error;
+          return [`工頭 ${foreman.name} 要測名但修練收不回來：${error.message}`];
+        }
+        wakeNameTestForForeman();
+        return [`工頭 ${foreman.name} 要測名，先結束修練`];
+      }
       if (!foremanParked(data, foreman)) return [];
       // 平時駐守的工頭開始測名：滿 3 分鐘就從駐守的地點收回來給測名用（不然收礦時會一直被派回去駐守）
       if (!canCompleteNow(foreman, Date.now())) return [];
@@ -30493,7 +30511,11 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
   }
 
   function foremanNameTesting(foreman) {
-    return nameTestRunner.running && nameTestHeroIds(loadNameTest()).includes(foreman.id);
+    if (!nameTestHeroIds(loadNameTest()).includes(foreman.id)) return false;
+    if (nameTestRunner.running) return true;
+    // 別的分頁在測：過了它說好的時間 5 分鐘還沒更新，當作那個分頁關掉了
+    const alive = readJsonStorage(NAME_TEST_ALIVE_KEY, null);
+    return Boolean(alive && Date.now() < (alive.until || 0) + 5 * 60000);
   }
 
   function wakeNameTestForForeman() {
