@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         愛吉吉
 // @namespace    local.auto-clicker
-// @version      7.35
+// @version      7.36
 // @description  原地狩獵，可輔助移動到目標關卡（含子區域與地形切換）；可鍛造；體力與血條低時輔助用道具補給；統計戰鬥傷害、治療、控制、擊殺
 // @match        https://myteam.swordgale.online/*
 // @grant        none
@@ -1826,7 +1826,7 @@
       <div class="hint">標準名先測；做出來跟表上的 % 對照，把其他名稱換算成測名表的尺度，就能直接跟表上的名稱和門檻比</div>
       <label class="row"><input data-name-test="useForAuto" type="checkbox" style="flex:none;width:auto"> 輔助換名稱：測名表今天這種裝備沒有到門檻的名稱時，改用自測結果（每種裝備分開，名稱效果每種不一樣）</label>
       <label class="row"><input data-name-test="autoDaily" type="checkbox" style="flex:none;width:auto"> 每天 00:00 後輔助測名：佇列裡每種裝備各測一輪（測名表已經有到門檻名稱的種類跳過），測完每種各套用自己的第一名（要開輔助鍛造的「每天輔助換名稱」）</label>
-      <div class="row">亂取系列<select data-name-test="randomStyle" style="flex:none;padding:3px;color:#fff;background:#2a2a30;border:1px solid #44444c;border-radius:5px"><option value="common">常用字</option><option value="xianxia">仙俠</option><option value="star">星辰</option><option value="myth">神話</option><option value="beast">猛獸</option><option value="space">太空</option><option value="ocean">海洋</option><option value="weather">天氣</option><option value="plant">花草</option><option value="food">美食</option><option value="gem">寶石</option><option value="tech">科技</option><option value="history">三國</option><option value="random">隨機主題（每個名稱抽一種）</option><option value="mixed">多元素混搭</option><option value="custom">自己填字詞</option></select>
+      <div class="row">亂取系列<select data-name-test="randomStyle" style="flex:none;padding:3px;color:#fff;background:#2a2a30;border:1px solid #44444c;border-radius:5px"><option value="common">常用字</option><option value="xianxia">仙俠</option><option value="star">星辰</option><option value="myth">神話</option><option value="beast">猛獸</option><option value="space">太空</option><option value="ocean">海洋</option><option value="weather">天氣</option><option value="plant">花草</option><option value="food">美食</option><option value="gem">寶石</option><option value="tech">科技</option><option value="history">三國</option><option value="song">歌詞曲名</option><option value="random">隨機主題（每個名稱抽一種）</option><option value="mixed">多元素混搭</option><option value="custom">自己填字詞</option></select>
         字數<input data-name-test="randomMinLength" type="number" min="1" max="12" style="flex:none;width:40px">～<input data-name-test="randomMaxLength" type="number" min="1" max="12" style="flex:none;width:40px"></div>
       <input data-name-test="randomTemplate" placeholder="固定字，例：吉吉、{字}之刃、鐵壁{數}、{字1}之{字2}（空白＝整個亂取）" title="只填固定字＝放最前面、後面亂取；要放別的位置就寫 {字}。{字}＝照系列亂取一段，{字1}、{字2}…＝從下面字池第 1、2… 行抽一個詞（要兩個詞就寫兩次），{數}＝流水號；整個名稱不超過上面的字數（最多 12 字）" style="width:100%;box-sizing:border-box">
       <textarea data-name-test="randomPools" rows="2" placeholder="字池（選填）：一行一池，第 1 行給 {字1}、第 2 行給 {字2}…，字詞用空白或、隔開，例：&#10;鐵、鋼、銀&#10;之刃、守護、壁" title="模板寫 {字1}、{字2}… 才用，每個位置抽一個詞；那一行空白就從上面的系列抽一個詞。整行沒分隔＝一個字一個字。字池不套關鍵字" style="width:100%;box-sizing:border-box;color:#fff;background:#2a2a30;border:1px solid #44444c;border-radius:5px"></textarea>
@@ -21688,6 +21688,8 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     gem: ['寶石', ['鑽石', '紅寶石', '藍寶石', '綠寶石', '紫水晶', '琥珀', '翡翠', '瑪瑙', '珍珠', '黑曜石', '月光石', '碧璽', '黃玉', '石榴石', '孔雀石', '蛋白石', '水晶', '琉璃', '白玉', '玉', '晶', '璃', '璧']],
     tech: ['科技', ['機甲', '雷射', '電漿', '量子', '奈米', '光速', '核心', '引擎', '電磁', '超頻', '晶片', '程式', '數據', '虛擬', '人工', '智慧', '合金', '反應爐', '離子', '光纖', '電路', '矩陣', '終端', '無人機', '機械', '電能', '磁軌']],
     history: ['三國', ['關羽', '張飛', '趙雲', '馬超', '黃忠', '劉備', '曹操', '孫權', '諸葛', '周瑜', '呂布', '貂蟬', '司馬', '龐統', '典韋', '許褚', '夏侯', '張遼', '甘寧', '姜維', '赤兔', '青龍', '蛇矛', '方天', '赤壁', '官渡']],
+    // 曲名整首當一段；歌詞只取短句，才放得進 12 字、也能跟曲名拼
+    song: ['歌詞曲名', ['晴天', '稻香', '七里香', '青花瓷', '夜曲', '擱淺', '簡單愛', '龍捲風', '東風破', '千里之外', '菊花台', '蝸牛', '告白氣球', '說好的幸福', '不能說的秘密', '小幸運', '演員', '倔強', '溫柔', '知足', '突然好想你', '後來', '勇氣', '寧夏', '江南', '小酒窩', '修煉愛情', '她說', '那些年', '煎熬', '光年之外', '泡沫', '童話', '天黑黑', '遇見', '綠光', '派對動物', '甜蜜蜜', '隱形的翅膀', '月亮代表我的心', '漂洋過海來看你', '孤勇者', '起風了', '平凡之路', '追光者', '少年', '年少有為', '夜空中最亮的星', '刮風這天', '一路向北', '天青色等煙雨', '故事的小黃花', '窗外的麻雀', '雨下整夜', '藉著微光', '而我在等你', '紅塵作伴', '愛在西元前', '最美的期待', '心碎了無痕', '海闊天空', '真的愛你', '光輝歲月', '紅日', '浪人情歌', '如果雲知道', '愛', '夢', '雨', '光', '歌', '心', '夜', '風']],
   };
 
   // 混搭才用：遊戲也收英文、日文、數字，跟各系列的中文字詞交錯拼
