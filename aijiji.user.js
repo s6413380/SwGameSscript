@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         愛吉吉
 // @namespace    local.auto-clicker
-// @version      7.36
+// @version      7.37
 // @description  原地狩獵，可輔助移動到目標關卡（含子區域與地形切換）；可鍛造；體力與血條低時輔助用道具補給；統計戰鬥傷害、治療、控制、擊殺
 // @match        https://myteam.swordgale.online/*
 // @grant        none
@@ -1826,12 +1826,14 @@
       <div class="hint">標準名先測；做出來跟表上的 % 對照，把其他名稱換算成測名表的尺度，就能直接跟表上的名稱和門檻比</div>
       <label class="row"><input data-name-test="useForAuto" type="checkbox" style="flex:none;width:auto"> 輔助換名稱：測名表今天這種裝備沒有到門檻的名稱時，改用自測結果（每種裝備分開，名稱效果每種不一樣）</label>
       <label class="row"><input data-name-test="autoDaily" type="checkbox" style="flex:none;width:auto"> 每天 00:00 後輔助測名：佇列裡每種裝備各測一輪（測名表已經有到門檻名稱的種類跳過），測完每種各套用自己的第一名（要開輔助鍛造的「每天輔助換名稱」）</label>
-      <div class="row">亂取系列<select data-name-test="randomStyle" style="flex:none;padding:3px;color:#fff;background:#2a2a30;border:1px solid #44444c;border-radius:5px"><option value="common">常用字</option><option value="xianxia">仙俠</option><option value="star">星辰</option><option value="myth">神話</option><option value="beast">猛獸</option><option value="space">太空</option><option value="ocean">海洋</option><option value="weather">天氣</option><option value="plant">花草</option><option value="food">美食</option><option value="gem">寶石</option><option value="tech">科技</option><option value="history">三國</option><option value="song">歌詞曲名</option><option value="random">隨機主題（每個名稱抽一種）</option><option value="mixed">多元素混搭</option><option value="custom">自己填字詞</option></select>
+      <div class="row">亂取系列<select data-name-test="randomStyle" style="flex:none;padding:3px;color:#fff;background:#2a2a30;border:1px solid #44444c;border-radius:5px"><option value="common">常用字</option><option value="xianxia">仙俠</option><option value="star">星辰</option><option value="myth">神話</option><option value="beast">猛獸</option><option value="space">太空</option><option value="ocean">海洋</option><option value="weather">天氣</option><option value="plant">花草</option><option value="food">美食</option><option value="gem">寶石</option><option value="tech">科技</option><option value="history">三國</option><option value="song">歌詞曲名</option><option value="lyrics">只用貼上的歌詞</option><option value="random">隨機主題（每個名稱抽一種）</option><option value="mixed">多元素混搭</option><option value="custom">自己填字詞</option></select>
         字數<input data-name-test="randomMinLength" type="number" min="1" max="12" style="flex:none;width:40px">～<input data-name-test="randomMaxLength" type="number" min="1" max="12" style="flex:none;width:40px"></div>
       <input data-name-test="randomTemplate" placeholder="固定字，例：吉吉、{字}之刃、鐵壁{數}、{字1}之{字2}（空白＝整個亂取）" title="只填固定字＝放最前面、後面亂取；要放別的位置就寫 {字}。{字}＝照系列亂取一段，{字1}、{字2}…＝從下面字池第 1、2… 行抽一個詞（要兩個詞就寫兩次），{數}＝流水號；整個名稱不超過上面的字數（最多 12 字）" style="width:100%;box-sizing:border-box">
       <textarea data-name-test="randomPools" rows="2" placeholder="字池（選填）：一行一池，第 1 行給 {字1}、第 2 行給 {字2}…，字詞用空白或、隔開，例：&#10;鐵、鋼、銀&#10;之刃、守護、壁" title="模板寫 {字1}、{字2}… 才用，每個位置抽一個詞；那一行空白就從上面的系列抽一個詞。整行沒分隔＝一個字一個字。字池不套關鍵字" style="width:100%;box-sizing:border-box;color:#fff;background:#2a2a30;border:1px solid #44444c;border-radius:5px"></textarea>
       <input data-name-test="randomKeywords" placeholder="關鍵字（選填）：每個名稱至少含一個，其他字照上面的系列補，例：鐵壁、守護" title="空白或、隔開；有時兩個關鍵字一起用，前後隨機加 0～2 段系列字詞" style="width:100%;box-sizing:border-box">
       <input data-name-test="randomPool" placeholder="自己填字詞（選「自己填字詞」才用）：用空白或、隔開，例：鋼、鐵壁、守護、堅" style="width:100%;box-sizing:border-box">
+      <textarea data-name-test="randomLyrics" rows="2" placeholder="貼歌詞（選填）：整首貼上，照換行和標點切成短句。系列選「歌詞曲名」＝跟內建曲名混用，選「只用貼上的歌詞」＝只用這裡的句子" title="時間標記［00:12］、作詞／作曲那幾行會略過；超過 6 字的句子再平均切短" style="width:100%;box-sizing:border-box;color:#fff;background:#2a2a30;border:1px solid #44444c;border-radius:5px"></textarea>
+      <div class="hint" data-role="name-lyrics-count"></div>
       <div class="row">每天亂取<input data-name-test="dailyRandom" type="number" min="0" max="50" style="flex:none;width:48px">個新名稱來測（0＝用下面的清單）</div>
       <div class="row"><button data-action="name-test-start" style="font-weight:bold">開始測名</button><button data-action="name-test-stop">停止</button><button data-action="name-test-refresh">讀取裝備並更新結果</button><button data-action="name-sheet-refresh" title="重新讀取測名表（跟配方頁的「更新測名表」一樣）">更新測名表</button><button data-action="name-test-export" title="把這個角色、裝備、配方做過的每一件（含原始數值和名稱編碼）複製成文字">複製分析資料</button><button data-action="name-test-xlsx" title="下載 Excel 檔：總覽（每組的名次和 %）＋每組一張做過的每一件">匯出 Excel</button></div>
       <textarea data-role="name-test-export" rows="4" readonly style="display:none;width:100%;box-sizing:border-box;color:#fff;background:#2a2a30;border:1px solid #44444c;border-radius:5px"></textarea>
@@ -21566,7 +21568,7 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
   const nameTestRunner = { running: false, runId: 0, timerId: null, failures: 0, status: '' };
 
   function loadNameTest() {
-    const config = { heroId: 0, type: '短刀', recipe: '', names: '', repeat: 1, referenceCount: 2, referenceReuseDays: 7, useForAuto: false, randomStyle: 'common', randomMinLength: 2, randomMaxLength: 12, randomTemplate: '', randomPool: '', randomPools: '', randomKeywords: '', started: {}, ...(readJsonStorage(NAME_TEST_KEY, null) || {}) };
+    const config = { heroId: 0, type: '短刀', recipe: '', names: '', repeat: 1, referenceCount: 2, referenceReuseDays: 7, useForAuto: false, randomStyle: 'common', randomMinLength: 2, randomMaxLength: 12, randomTemplate: '', randomPool: '', randomPools: '', randomKeywords: '', randomLyrics: '', started: {}, ...(readJsonStorage(NAME_TEST_KEY, null) || {}) };
     // 5.34 以前只照日期記 {名稱: 爐數}，當成是當時設定的角色、裝備、配方開的
     Object.entries(config.started || {}).forEach(([day, counts]) => {
       if (Object.values(counts).some((value) => typeof value === 'number')) config.started[day] = { [nameTestConditionKey(config)]: counts };
@@ -21705,6 +21707,25 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     return /[\s,，、]/.test(trimmed) ? trimmed.split(/[\s,，、]+/).filter(Boolean) : [...trimmed];
   }
 
+  // 貼上的歌詞切成短句：句子太長放不進 12 字、也沒辦法跟別的句子拼，所以超過 6 字再平均切開
+  const LYRIC_PART_MAX = 6;
+  function lyricPhrases(text) {
+    const phrases = [];
+    String(text || '').split('\n').forEach((rawLine) => {
+      const line = rawLine.replace(/\[[^\]]*\]|［[^］]*］/g, '').trim();
+      if (!line || /^(作詞|作曲|編曲|演唱|原唱|監製|製作|詞|曲|lyrics?|composer)\s*[:：]/i.test(line)) return;
+      // 對唱標記「男：」「合：」不算歌詞
+      const body = line.replace(/^[^:：]{1,3}[:：]/, '');
+      body.split(/[^\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}ーA-Za-z0-9]+/u).filter(Boolean).forEach((piece) => {
+        const chars = [...piece];
+        const parts = Math.ceil(chars.length / LYRIC_PART_MAX);
+        const size = Math.ceil(chars.length / parts);
+        for (let index = 0; index < chars.length; index += size) phrases.push(chars.slice(index, index + size).join(''));
+      });
+    });
+    return [...new Set(phrases)];
+  }
+
   // 字池一行一池：第 N 行給模板的 {字N}；空行＝那個位置照系列亂取
   function namePools(config) {
     return String(config.randomPools || '')
@@ -21717,6 +21738,11 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     if (config.randomStyle === 'custom') {
       const tokens = nameTokens(config.randomPool);
       if (tokens.length) return [tokens];
+    }
+    if (config.randomStyle === 'lyrics' || config.randomStyle === 'song') {
+      const lyrics = lyricPhrases(config.randomLyrics);
+      if (config.randomStyle === 'lyrics' && lyrics.length) return [lyrics];
+      return [[...new Set([...NAME_SERIES.song[1], ...lyrics])]];
     }
     if (config.randomStyle === 'mixed') return [...Object.values(NAME_SERIES).map(([, tokens]) => tokens), ...NAME_EXTRA_ELEMENTS];
     // 每個名稱呼叫一次：抽一種主題，整個名稱只用這個主題的字詞；常用字是單字庫，不算主題
@@ -22519,6 +22545,8 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
       if (input.type === 'checkbox') input.checked = Boolean(value);
       else if (document.activeElement !== input) input.value = value ?? '';
     });
+    const lyricCount = lyricPhrases(config.randomLyrics).length;
+    panel.querySelector('[data-role="name-lyrics-count"]').textContent = lyricCount ? `歌詞切成 ${lyricCount} 句${['song', 'lyrics'].includes(config.randomStyle) ? '' : '（系列要選「歌詞曲名」或「只用貼上的歌詞」才會用）'}` : '';
     renderNameTestStatus();
     renderNameTestTargets(config);
     panel.querySelector('[data-role="name-test-sort"]').innerHTML = nameTestSortHtml(config);
