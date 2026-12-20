@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         愛吉吉
 // @namespace    local.auto-clicker
-// @version      7.37
+// @version      7.38
 // @description  原地狩獵，可輔助移動到目標關卡（含子區域與地形切換）；可鍛造；體力與血條低時輔助用道具補給；統計戰鬥傷害、治療、控制、擊殺
 // @match        https://myteam.swordgale.online/*
 // @grant        none
@@ -1816,6 +1816,7 @@
       <div class="row">角色<select data-name-test="heroId" style="flex:1;min-width:0;padding:3px;color:#fff;background:#2a2a30;border:1px solid #44444c;border-radius:5px"></select></div>
       <div class="row">裝備<select data-name-test="type" style="flex:1;min-width:0;padding:3px;color:#fff;background:#2a2a30;border:1px solid #44444c;border-radius:5px"></select>每個名稱做<input data-name-test="repeat" type="number" min="1" max="5" style="flex:none;width:48px">件</div>
       <div class="row">配方<input data-name-test="recipe" placeholder="例：鐵礦×2、木頭×1" style="flex:1;min-width:0"><button data-action="name-test-recipe-from-page" title="把「配方」頁現在的類型和配方帶進來">用配方頁的</button></div>
+      <div data-role="name-test-recipes"></div>
       <div class="row">測名清單<span style="flex:1"></span><button data-action="name-test-target-add" title="把上面選的角色、裝備、配方加進清單。清單有東西時「開始測名」輪流測清單裡每一組，不同角色可以同時開爐">＋加入清單</button></div>
       <div data-role="name-test-targets"></div>
       <div class="row">候選名稱<span style="flex:1"></span><button data-action="name-test-random" title="隨機產生中文名稱加到下面（不會跟已經有的、今天測過的重複）">亂取</button><input data-role="name-test-random-count" type="number" min="1" max="50" value="10" style="flex:none;width:48px">個<button data-action="name-test-clear-names" title="清空候選名稱">清空</button></div>
@@ -1825,6 +1826,7 @@
       <div class="hint">同角色、同裝備、同配方才沿用；角色的鍛／裁／工變了就自動重測</div>
       <div class="hint">標準名先測；做出來跟表上的 % 對照，把其他名稱換算成測名表的尺度，就能直接跟表上的名稱和門檻比</div>
       <label class="row"><input data-name-test="useForAuto" type="checkbox" style="flex:none;width:auto"> 輔助換名稱：測名表今天這種裝備沒有到門檻的名稱時，改用自測結果（每種裝備分開，名稱效果每種不一樣）</label>
+      <label class="row"><input data-name-test="useCloudForAuto" type="checkbox" style="flex:none;width:auto"> 輔助換名稱也參考雲端大家今天自測的（只用換算成測名表尺度的；自己測過的名稱以自己的為準）</label>
       <label class="row"><input data-name-test="autoDaily" type="checkbox" style="flex:none;width:auto"> 每天 00:00 後輔助測名：佇列裡每種裝備各測一輪（測名表已經有到門檻名稱的種類跳過），測完每種各套用自己的第一名（要開輔助鍛造的「每天輔助換名稱」）</label>
       <div class="row">亂取系列<select data-name-test="randomStyle" style="flex:none;padding:3px;color:#fff;background:#2a2a30;border:1px solid #44444c;border-radius:5px"><option value="common">常用字</option><option value="xianxia">仙俠</option><option value="star">星辰</option><option value="myth">神話</option><option value="beast">猛獸</option><option value="space">太空</option><option value="ocean">海洋</option><option value="weather">天氣</option><option value="plant">花草</option><option value="food">美食</option><option value="gem">寶石</option><option value="tech">科技</option><option value="history">三國</option><option value="song">歌詞曲名</option><option value="lyrics">只用貼上的歌詞</option><option value="random">隨機主題（每個名稱抽一種）</option><option value="mixed">多元素混搭</option><option value="custom">自己填字詞</option></select>
         字數<input data-name-test="randomMinLength" type="number" min="1" max="12" style="flex:none;width:40px">～<input data-name-test="randomMaxLength" type="number" min="1" max="12" style="flex:none;width:40px"></div>
@@ -1840,6 +1842,7 @@
       <div data-role="name-test-status" class="hint"></div>
       <div data-role="name-test-sort"></div>
       <div data-role="name-test-result" style="font-size:12px;max-height:420px;overflow:auto"></div>
+      <div data-role="name-test-cloud" style="font-size:12px;max-height:320px;overflow:auto;margin-top:6px"></div>
     </div>
 
     <div data-tab="alloyTest">
@@ -15820,6 +15823,11 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
       viewNameTestTarget(Number(event.target.dataset.index));
     } else if (action === 'name-test-refresh') {
       refreshNameTest();
+    } else if (action === 'name-test-cloud-refresh') {
+      refreshCloudNameShareNow();
+    } else if (action === 'name-test-use-recipe') {
+      saveNameTest({ ...readNameTestForm(), type: event.target.dataset.type, recipe: event.target.dataset.recipe });
+      renderNameTest();
     } else if (action === 'name-test-use') {
       useTestedName(event.target.dataset.name);
     } else if (action === 'name-test-sort') {
@@ -21568,7 +21576,7 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
   const nameTestRunner = { running: false, runId: 0, timerId: null, failures: 0, status: '' };
 
   function loadNameTest() {
-    const config = { heroId: 0, type: '短刀', recipe: '', names: '', repeat: 1, referenceCount: 2, referenceReuseDays: 7, useForAuto: false, randomStyle: 'common', randomMinLength: 2, randomMaxLength: 12, randomTemplate: '', randomPool: '', randomPools: '', randomKeywords: '', randomLyrics: '', started: {}, ...(readJsonStorage(NAME_TEST_KEY, null) || {}) };
+    const config = { heroId: 0, type: '短刀', recipe: '', names: '', repeat: 1, referenceCount: 2, referenceReuseDays: 7, useForAuto: false, randomStyle: 'common', randomMinLength: 2, randomMaxLength: 12, randomTemplate: '', randomPool: '', randomPools: '', randomKeywords: '', randomLyrics: '', useCloudForAuto: true, started: {}, ...(readJsonStorage(NAME_TEST_KEY, null) || {}) };
     // 5.34 以前只照日期記 {名稱: 爐數}，當成是當時設定的角色、裝備、配方開的
     Object.entries(config.started || {}).forEach(([day, counts]) => {
       if (Object.values(counts).some((value) => typeof value === 'number')) config.started[day] = { [nameTestConditionKey(config)]: counts };
@@ -22348,7 +22356,10 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     if (!config.useForAuto) return [];
     const typed = nameTestTargetFor(config, type);
     const results = typed && nameTestResults(typed);
-    return results && results.names.length ? rankTestedNames(typed, settings, results, purpose) : [];
+    const own = results ? results.names : [];
+    const cloud = config.useCloudForAuto === false ? [] : cloudNameTestEntries(type).filter((entry) => !own.some((mine) => mine.name === entry.name));
+    if (!own.length && !cloud.length) return [];
+    return rankTestedNames(typed || { ...config, type }, settings, { ...(results || {}), names: [...own, ...cloud] }, purpose);
   }
 
   // 佇列裡要挑名稱的「種類｜用途」，配方頁的種類當成「用」
@@ -22503,7 +22514,7 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     forgeRunner.nameWaiting = '';
     renderForgePlanOverview();
     wakeForgeRunner();
-    const text = ready.map((pick) => `${pick.type}${pick.purpose === 'sell' ? '（賣）' : ''}「${pick.best.name}」${pick.best.source === 'own' ? '自測' : '測名表'}`).join('、');
+    const text = ready.map((pick) => `${pick.type}${pick.purpose === 'sell' ? '（賣）' : ''}「${pick.best.name}」${{ own: '自測', cloud: '雲端自測' }[pick.best.source] || '測名表'}`).join('、');
     const missing = picks.filter((pick) => !pick.best).map((pick) => pick.type);
     forgeLog(`自測名稱完成，換成 ${text}${missing.length ? `；${missing.join('、')}沒有名稱可挑，維持原本的` : ''}，繼續鍛造`);
     showToast(`自測名稱完成：${text}`, { silent: true });
@@ -22549,6 +22560,8 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     panel.querySelector('[data-role="name-lyrics-count"]').textContent = lyricCount ? `歌詞切成 ${lyricCount} 句${['song', 'lyrics'].includes(config.randomStyle) ? '' : '（系列要選「歌詞曲名」或「只用貼上的歌詞」才會用）'}` : '';
     renderNameTestStatus();
     renderNameTestTargets(config);
+    renderNameTestRecipes(config);
+    renderNameTestCloud(config);
     panel.querySelector('[data-role="name-test-sort"]').innerHTML = nameTestSortHtml(config);
     const box = panel.querySelector('[data-role="name-test-result"]');
     // 每天自動測名用的是佇列的配方，畫面上的種類是其中一種的話照那個配方看結果
@@ -22627,6 +22640,158 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
       setStatus(`讀取失敗（${error.message}）`);
     }
     renderNameTest();
+  }
+
+  // 換材料數值就不同，自測只跟同配方比：列出這個角色做過的配方，有換算的排前面，點一下就換成那個配方
+  const nameTestRecipeCache = { key: '', list: [] };
+  // 收起來就保持收起，重畫不會又打開
+  let nameTestRecipesOpen = true;
+  panel.addEventListener('toggle', (event) => {
+    if (event.target.dataset && event.target.dataset.role === 'name-test-recipes-details') nameTestRecipesOpen = event.target.open;
+  }, true);
+  function nameTestRecipeOptions(heroId) {
+    const records = forgedRecordsShared();
+    const key = `${forgedRecordsCache.generation}|${Number(heroId)}`;
+    if (nameTestRecipeCache.key !== key) {
+      const groups = new Map();
+      for (const item of records.values()) {
+        if (Number(item.heroId) !== Number(heroId) || !Array.isArray(item.materials) || !item.materials.length || !item.type) continue;
+        const recipe = recipeKeyOf(item.materials);
+        const groupKey = `${item.type}|${recipe}`;
+        const group = groups.get(groupKey) || { type: item.type, recipe, count: 0, last: 0 };
+        group.count++;
+        group.last = Math.max(group.last, Date.parse(item.craftedTime) || Number(item.craftedTime) || 0);
+        groups.set(groupKey, group);
+      }
+      Object.assign(nameTestRecipeCache, { key, list: [...groups.values()] });
+    }
+    const calibrations = readJsonStorage(NAME_TEST_CALIBRATION_KEY, {}) || {};
+    return nameTestRecipeCache.list.map((group) => ({ ...group, calibration: calibrations[`${Number(heroId)}|${group.type}|${group.recipe}`] || null }));
+  }
+
+  function renderNameTestRecipes(config) {
+    const box = panel.querySelector('[data-role="name-test-recipes"]');
+    if (!box) return;
+    if (!Number(config.heroId)) {
+      box.innerHTML = '';
+      return;
+    }
+    const current = `${config.type}|${recipeKeyOf(parseRecipeLoosely(config.recipe))}`;
+    const list = nameTestRecipeOptions(config.heroId).sort(
+      (first, second) => Boolean(second.calibration) - Boolean(first.calibration) || (second.type === config.type) - (first.type === config.type) || second.count - first.count
+    );
+    if (!list.length) {
+      box.innerHTML = '<div class="hint">這個角色還沒有做過的配方紀錄</div>';
+      return;
+    }
+    const rows = list.slice(0, 12).map((group) => {
+      const usable = group.calibration && nameTestCalibration({ ...config, type: group.type, recipe: group.recipe });
+      const tag = group.calibration ? `<span style="color:${usable ? '#86efac' : '#a8a29e'}">・換算 ${escapeHtml(String(group.calibration.day).slice(5))}${usable ? '' : '（過期）'}</span>` : '';
+      const viewing = `${group.type}|${group.recipe}` === current;
+      return `<div class="row" style="${viewing ? 'background:#1f2937;border-radius:5px' : ''}"><span style="flex:1;min-width:0;white-space:normal">${escapeHtml(group.type)}・${escapeHtml(group.recipe)}<span style="color:#888">（${group.count} 件）</span>${tag}</span>${viewing ? '<span style="flex:none;color:#888">使用中</span>' : `<button data-action="name-test-use-recipe" data-type="${escapeHtml(group.type)}" data-recipe="${escapeHtml(group.recipe)}" style="flex:none">用這個</button>`}</div>`;
+    });
+    box.innerHTML = `<details${nameTestRecipesOpen ? ' open' : ''} data-role="name-test-recipes-details"><summary style="cursor:pointer">這個角色做過的配方（換材料數值就不同，測名要同一個配方；有「換算」的不用再做標準名）</summary>${rows.join('')}${list.length > 12 ? `<div class="hint">還有 ${list.length - 12} 個配方沒列出</div>` : ''}</details>`;
+  }
+
+  // 雲端大家今天的自測：同名稱照件數加權平均；只收換算成測名表尺度的，不同鍛造師、配方才比得起來
+  const CLOUD_NAME_TESTS_KEY = 'aijijiCloudNameTests';
+  function cloudNameTestEntries(type) {
+    const saved = readJsonStorage(CLOUD_NAME_TESTS_KEY, null);
+    const today = localDayKey(Date.now());
+    if (!saved || saved.day !== today || !Array.isArray(saved.rows)) return [];
+    const byName = new Map();
+    saved.rows.forEach((row) => {
+      if (!Array.isArray(row)) return;
+      const [, day, hero, , , , rowType, , rawName, count, ...rest] = row;
+      const name = String(rawName || '').trim();
+      if (String(day) !== today || rowType !== type || !name || !String(rest[7] || '').startsWith('換算')) return;
+      const percents = rest.slice(0, 6).map(Number);
+      if (percents.some((value) => !Number.isFinite(value))) return;
+      const pieces = Math.max(1, Number(count) || 1);
+      const entry = byName.get(name) || { sums: [0, 0, 0, 0, 0, 0], n: 0, who: new Set() };
+      percents.forEach((value, index) => (entry.sums[index] += value * pieces));
+      entry.n += pieces;
+      entry.who.add(String(rest[8] || hero || '?'));
+      byName.set(name, entry);
+    });
+    return [...byName].map(([name, entry]) => ({ name, w: entry.sums.map((sum) => sum / entry.n / 100), n: entry.n, who: [...entry.who], good: true, cloud: true }));
+  }
+
+  function renderNameTestCloud(config) {
+    const box = panel.querySelector('[data-role="name-test-cloud"]');
+    if (!box) return;
+    const saved = readJsonStorage(CLOUD_NAME_TESTS_KEY, null);
+    const six = (entry) => entry.w.reduce((sum, value) => sum + value, 0) / entry.w.length;
+    const entries = cloudNameTestEntries(config.type).sort((first, second) => six(second) - six(first));
+    const when = saved && saved.at && saved.day === localDayKey(Date.now()) ? new Date(saved.at).toLocaleTimeString('zh-TW', { hour12: false }) : '';
+    const percent = (value) => (value * 100).toFixed(1);
+    const head = `<div class="row"><span style="flex:1;min-width:0;white-space:normal">雲端大家今天的${escapeHtml(config.type)}自測（換算成測名表尺度）${when ? `<span style="color:#888">・${when} 讀取</span>` : ''}</span><button data-action="name-test-cloud-refresh" style="flex:none" title="馬上從雲端讀一次（平常跟雲端同步一起，每 10 分鐘）">讀雲端</button></div>`;
+    if (!entries.length) {
+      box.innerHTML = head + '<div class="hint">還沒有人上傳今天這種裝備換算過的自測（要開「雲端」同步，試算表也要更新成有「換算」分頁的版本）</div>';
+      return;
+    }
+    box.innerHTML = head + `<table class="combat"><tr><th>名稱</th><th>攻</th><th>防</th><th>智</th><th>幸</th><th>重</th><th>耐</th><th>六圍</th><th>件</th><th>誰測的</th><th></th></tr>${entries
+      .slice(0, 40)
+      .map((entry) => `<tr><td>${escapeHtml(entry.name)}</td>${entry.w.map((value) => `<td>${percent(value)}</td>`).join('')}<td>${percent(six(entry))}</td><td>${entry.n}</td><td style="white-space:normal">${escapeHtml(entry.who.join('、'))}</td><td><button data-action="name-test-use" data-name="${escapeHtml(entry.name)}" title="今天${escapeHtml(config.type)}的鍛造名稱換成這個">用</button></td></tr>`)
+      .join('')}</table>`;
+  }
+
+  async function refreshCloudNameShareNow() {
+    const settings = readSettingsFromPanel();
+    const url = settings.cloudUrl || DEFAULT_CLOUD_URL;
+    if (!settings.cloudSyncEnabled || !/^https:\/\/script\.google\.com\//.test(url)) {
+      setStatus('要先在「雲端」頁開啟同步並填好網址，才能讀雲端測名');
+      return;
+    }
+    try {
+      const saved = loadCloudState(url);
+      const ok = await refreshCloudNameShare(url, saved);
+      setStatus(ok ? '已讀取雲端的測名和換算' : '試算表還是舊版：更新 cloud-sheet.gs 並重新部署（新版本）後才有共用測名');
+    } catch (error) {
+      setStatus(`讀雲端測名失敗（${error.message}）`);
+    }
+    if (activeTab === 'nameTest') renderNameTest();
+  }
+
+  // 換算一組一列（角色｜裝備｜配方），記下新的就重傳；JSON 太長的不傳（試算表一格上限 2000 字）
+  function cloudCalibrationRows() {
+    const all = readJsonStorage(NAME_TEST_CALIBRATION_KEY, {}) || {};
+    return Object.entries(all)
+      .filter(([, record]) => record && record.version === NAME_TEST_CALIBRATION_VERSION && record.day)
+      .map(([key, record]) => [key, String(record.day), JSON.stringify(record)])
+      .filter((row) => row[2].length <= 2000);
+  }
+
+  // 雲端那份比本地新（或本地沒有）才換；換進來的記成已傳，不會再傳回去
+  function importCloudCalibrations(rows, saved) {
+    const all = readJsonStorage(NAME_TEST_CALIBRATION_KEY, {}) || {};
+    const sent = saved.sentCalibrations || {};
+    let changed = 0;
+    rows.forEach((row) => {
+      if (!Array.isArray(row)) return;
+      const key = String(row[0] || '');
+      const record = parseJsonCell(String(row[2] || ''), null);
+      if (!key || !record || record.version !== NAME_TEST_CALIBRATION_VERSION || !record.day) return;
+      const local = all[key];
+      if (local && local.version === record.version && String(local.day) >= String(record.day)) return;
+      all[key] = record;
+      sent[key] = JSON.stringify(record);
+      changed++;
+    });
+    if (changed) writeJsonStorage(NAME_TEST_CALIBRATION_KEY, all);
+    saved.sentCalibrations = sent;
+    saveCloudState(saved);
+    return changed;
+  }
+
+  // 一次讀換算（全部）和今天的自測；舊版試算表沒有這兩個分頁，回 false
+  async function refreshCloudNameShare(url, saved) {
+    const today = localDayKey(Date.now());
+    const page = await cloudRequest(`${url}?only=calibrations,nameTests&day_nameTests=${today}`);
+    if (!page.calibrations && !page.nameTests) return false;
+    if (page.calibrations) importCloudCalibrations(page.calibrations.rows || [], saved);
+    if (page.nameTests) writeJsonStorage(CLOUD_NAME_TESTS_KEY, { day: today, at: Date.now(), rows: page.nameTests.rows || [] });
+    return true;
   }
 
   function useTestedName(name) {
@@ -24587,6 +24752,21 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
         batch.forEach((row) => (sentNameTests.sent[row[0]] = JSON.stringify(row)));
         saved.sentNameTests = sentNameTests;
         saveCloudState(saved);
+      }
+      // 共用測名：先讀雲端的換算和今天大家的自測，再把本地比較新的換算傳上去
+      if (await refreshCloudNameShare(url, saved)) {
+        const sentCalibrations = saved.sentCalibrations || {};
+        const calibrations = cloudCalibrationRows().filter((row) => sentCalibrations[row[0]] !== row[2]);
+        for (let start = 0; start < calibrations.length; start += CLOUD_BATCH_ROWS) {
+          const batch = calibrations.slice(start, start + CLOUD_BATCH_ROWS);
+          const result = await cloudRequest(url, { method: 'POST', body: JSON.stringify({ contributor: cloudContributor(settings), calibrations: batch }) });
+          if (result.added.calibrations === undefined) break;
+          uploaded += result.added.calibrations;
+          batch.forEach((row) => (sentCalibrations[row[0]] = row[2]));
+          saved.sentCalibrations = sentCalibrations;
+          saveCloudState(saved);
+        }
+        if (activeTab === 'nameTest') renderNameTest();
       }
       // 以前的成長紀錄沒記上傳者，從頭重抓一次補上（同一次升級不會重算）
       if (!readJsonStorage('aijijiGrowthContributor', false)) {
@@ -27480,7 +27660,7 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     const sheet = rankSheetNames(settings, type, purpose);
     if (sheet.length && sheet[0].score * 100 >= settings.forgeAutoNamePercent) return sheet;
     const own = ownTestedRanking(settings, type, purpose);
-    return own.length ? own.map((entry) => ({ ...entry, good: true, source: 'own' })) : sheet;
+    return own.length ? own.map((entry) => ({ ...entry, good: true, source: entry.cloud ? 'cloud' : 'own' })) : sheet;
   }
 
   function renderNameWeightTable() {
@@ -27529,7 +27709,7 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     // 每個角色的名稱欄共用這份清單，打字時會跳出今天測過的名稱
     panel.querySelector('#aijiji-today-names').innerHTML = names.map(({ name }) => `<option value="${escapeHtml(name)}">`).join('');
     panel.querySelector('[data-role="name-suggest"]').innerHTML = names.length
-      ? `<table class="combat"><tr><th>今天的${escapeHtml(recipeType)}名稱${names[0].source === 'own' ? '（自測）' : ''}</th><th>攻</th><th>防</th><th>智</th><th>幸</th><th>耐</th><th>次</th><th></th></tr>${names
+      ? `<table class="combat"><tr><th>今天的${escapeHtml(recipeType)}名稱${names[0].source === 'own' || names[0].source === 'cloud' ? '（自測）' : ''}</th><th>攻</th><th>防</th><th>智</th><th>幸</th><th>耐</th><th>次</th><th></th></tr>${names
           .slice(0, 8)
           .map(
             ({ name, w, n, good }) => `<tr style="${good ? '' : 'opacity:.6'}"><td style="white-space:normal">${escapeHtml(name)}</td>
@@ -28433,7 +28613,7 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
           return `<div style="display:flex;gap:4px;align-items:center;margin:2px 0;flex-wrap:wrap">
             <span style="flex:none;padding:0 6px;border-radius:9px;background:#3b2f5c;color:#ddd6fe">${escapeHtml(type)}</span><span style="flex:none;color:#a0a0aa">${sameType.length} 人</span>
             <input data-forge-type-name="${escapeHtml(type)}" placeholder="${escapeHtml(names.join('、') || '輸入名稱')}" title="目前：${escapeHtml(names.join('、') || '沒有名稱')}" style="flex:1;min-width:80px;padding:1px 4px;color:#fff;background:#2a2a30;border:1px solid #44444c;border-radius:5px">
-            ${best ? `<button data-action="forge-type-name-best" data-type="${escapeHtml(type)}" data-name="${escapeHtml(best.name)}" style="flex:none;padding:0 6px" title="換成今天${escapeHtml(type)}最好的名稱（不鎖定，之後有更好的還會輔助換）">${best.source === 'own' ? '自測' : '表'}最好：${escapeHtml(best.name)} ${(best.score * 100).toFixed(1)}%</button>` : '<span style="flex:none;color:#78716c">今天還沒有這種的名稱</span>'}
+            ${best ? `<button data-action="forge-type-name-best" data-type="${escapeHtml(type)}" data-name="${escapeHtml(best.name)}" style="flex:none;padding:0 6px" title="換成今天${escapeHtml(type)}最好的名稱（不鎖定，之後有更好的還會輔助換）">${{ own: '自測', cloud: '雲端' }[best.source] || '表'}最好：${escapeHtml(best.name)} ${(best.score * 100).toFixed(1)}%</button>` : '<span style="flex:none;color:#78716c">今天還沒有這種的名稱</span>'}
           </div>`;
         })
         .join('')}</div>`;

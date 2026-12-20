@@ -16,11 +16,13 @@ const SHEETS = {
   scratches: ['key', 'at', 'card', 'count', 'cost', 'won', 'prizes', 'contributor', 'uploadedAt'],
   // 自測名稱每天每組（角色＋裝備＋配方＋名稱）一列，% 是換算成測名表尺度的；同一組再傳會蓋掉（件數變多、結果更準）
   nameTests: ['key', 'day', 'hero', 'forge', 'tailor', 'craft', 'type', 'recipe', 'name', 'count', 'atk', 'def', 'int', 'lck', 'wgt', 'dur', 'six', 'scale', 'contributor', 'uploadedAt'],
+  // 自測的標準名換算，一組（角色id｜裝備｜配方）一列，data 是 JSON；換瀏覽器、清資料後從這裡讀回來，不用重做標準名
+  calibrations: ['key', 'day', 'data', 'contributor', 'uploadedAt'],
 };
 // 這些分頁同一個鍵再傳就更新那一列（其他分頁第一筆為準）
-const UPSERT_SHEETS = ['nameTests'];
-// 只收不給：腳本同步時不下載（要看就開試算表）
-const UPLOAD_ONLY_SHEETS = ['nameTests'];
+const UPSERT_SHEETS = ['nameTests', 'calibrations'];
+// 一般同步不下載；會一直改寫的分頁，腳本另外用 ?only= 整頁讀
+const UPLOAD_ONLY_SHEETS = ['nameTests', 'calibrations'];
 // 後來加的欄位接在「上傳時間」後面，舊資料的欄位不用搬；舊版腳本送來沒有這幾欄的列也收（留空）
 const EXTRA_COLUMNS = {
   // 開爐當下鍛造師的鍛造／裁縫／工藝（遊戲畫面手動開的爐記不到，留空）
@@ -61,10 +63,19 @@ function jsonOutput(data) {
 // ?only=transfers：只讀轉帳分頁（每 30 秒看一次，不用連其他分頁一起讀）；after 給負數＝只要最後幾筆
 function doGet(event) {
   const result = {};
-  const only = event.parameter.only;
-  Object.keys(SHEETS).filter((name) => (only ? name === only : !UPLOAD_ONLY_SHEETS.includes(name))).forEach((name) => {
+  // only 可以用逗號列好幾個分頁
+  const only = event.parameter.only ? String(event.parameter.only).split(',') : null;
+  Object.keys(SHEETS).filter((name) => (only ? only.includes(name) : !UPLOAD_ONLY_SHEETS.includes(name))).forEach((name) => {
     const sheet = sheetFor(name);
     const total = sheet.getLastRow() - 1;
+    // ?day_nameTests=2026-12-20：只給那天的列（整個分頁掃一遍，不分頁）
+    const day = event.parameter['day_' + name];
+    if (day && SHEETS[name][1] === 'day') {
+      const width = SHEETS[name].length;
+      const all = total > 0 ? sheet.getRange(2, 1, total, width).getValues() : [];
+      result[name] = { rows: all.filter((row) => String(row[1]) === day).map((row) => row.slice(0, width - 1)), next: total };
+      return;
+    }
     const asked = Number(event.parameter['after_' + name]) || 0;
     // 清過舊資料後列數變少，腳本記的位置比總列數還大：從頭重給（腳本用 id 去重，不會重複）
     const after = asked < 0 ? Math.max(0, total + asked) : asked > total ? 0 : asked;
