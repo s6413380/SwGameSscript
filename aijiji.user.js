@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         愛吉吉
 // @namespace    local.auto-clicker
-// @version      7.38
+// @version      7.39
 // @description  原地狩獵，可輔助移動到目標關卡（含子區域與地形切換）；可鍛造；體力與血條低時輔助用道具補給；統計戰鬥傷害、治療、控制、擊殺
 // @match        https://myteam.swordgale.online/*
 // @grant        none
@@ -1834,7 +1834,7 @@
       <textarea data-name-test="randomPools" rows="2" placeholder="字池（選填）：一行一池，第 1 行給 {字1}、第 2 行給 {字2}…，字詞用空白或、隔開，例：&#10;鐵、鋼、銀&#10;之刃、守護、壁" title="模板寫 {字1}、{字2}… 才用，每個位置抽一個詞；那一行空白就從上面的系列抽一個詞。整行沒分隔＝一個字一個字。字池不套關鍵字" style="width:100%;box-sizing:border-box;color:#fff;background:#2a2a30;border:1px solid #44444c;border-radius:5px"></textarea>
       <input data-name-test="randomKeywords" placeholder="關鍵字（選填）：每個名稱至少含一個，其他字照上面的系列補，例：鐵壁、守護" title="空白或、隔開；有時兩個關鍵字一起用，前後隨機加 0～2 段系列字詞" style="width:100%;box-sizing:border-box">
       <input data-name-test="randomPool" placeholder="自己填字詞（選「自己填字詞」才用）：用空白或、隔開，例：鋼、鐵壁、守護、堅" style="width:100%;box-sizing:border-box">
-      <textarea data-name-test="randomLyrics" rows="2" placeholder="貼歌詞（選填）：整首貼上，照換行和標點切成短句。系列選「歌詞曲名」＝跟內建曲名混用，選「只用貼上的歌詞」＝只用這裡的句子" title="時間標記［00:12］、作詞／作曲那幾行會略過；超過 6 字的句子再平均切短" style="width:100%;box-sizing:border-box;color:#fff;background:#2a2a30;border:1px solid #44444c;border-radius:5px"></textarea>
+      <textarea data-name-test="randomLyrics" rows="2" placeholder="貼歌詞（選填）：整首貼上，照換行、標點、空白切句，再照詞切（不會把詞切斷）。系列選「只用貼上的歌詞」＝每個名稱是歌詞裡連著的一段；選「歌詞曲名」＝一半這樣、一半跟內建曲名混拼" title="時間標記［00:12］、作詞／作曲那幾行會略過；「的、了、著」這類字不放名稱開頭" style="width:100%;box-sizing:border-box;color:#fff;background:#2a2a30;border:1px solid #44444c;border-radius:5px"></textarea>
       <div class="hint" data-role="name-lyrics-count"></div>
       <div class="row">每天亂取<input data-name-test="dailyRandom" type="number" min="0" max="50" style="flex:none;width:48px">個新名稱來測（0＝用下面的清單）</div>
       <div class="row"><button data-action="name-test-start" style="font-weight:bold">開始測名</button><button data-action="name-test-stop">停止</button><button data-action="name-test-refresh">讀取裝備並更新結果</button><button data-action="name-sheet-refresh" title="重新讀取測名表（跟配方頁的「更新測名表」一樣）">更新測名表</button><button data-action="name-test-export" title="把這個角色、裝備、配方做過的每一件（含原始數值和名稱編碼）複製成文字">複製分析資料</button><button data-action="name-test-xlsx" title="下載 Excel 檔：總覽（每組的名次和 %）＋每組一張做過的每一件">匯出 Excel</button></div>
@@ -21715,23 +21715,77 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     return /[\s,，、]/.test(trimmed) ? trimmed.split(/[\s,，、]+/).filter(Boolean) : [...trimmed];
   }
 
-  // 貼上的歌詞切成短句：句子太長放不進 12 字、也沒辦法跟別的句子拼，所以超過 6 字再平均切開
+  // 貼上的歌詞先照換行、標點、空白切成子句，再用瀏覽器內建的中文斷詞切成詞；
+  // 之後只在詞與詞之間切，「世界」「時候」這種詞不會被切開
   const LYRIC_PART_MAX = 6;
-  function lyricPhrases(text) {
-    const phrases = [];
+  // 這些字放在名稱開頭讀起來不通（「的快樂」「了無痕」），不當起點，切段時黏回前一段
+  const LYRIC_LEADING_PARTICLES = /^[的了著地得過嗎呢吧啊呀喔哦嘛之]/;
+  const lyricSegmenter = typeof Intl !== 'undefined' && Intl.Segmenter ? new Intl.Segmenter('zh-Hant', { granularity: 'word' }) : null;
+
+  function lyricWords(clause) {
+    return lyricSegmenter ? [...lyricSegmenter.segment(clause)].map((part) => part.segment).filter(Boolean) : [...clause];
+  }
+
+  // 回傳子句陣列，每句是詞的陣列，照歌詞原本的順序
+  function lyricClauses(text) {
+    const clauses = [];
     String(text || '').split('\n').forEach((rawLine) => {
       const line = rawLine.replace(/\[[^\]]*\]|［[^］]*］/g, '').trim();
       if (!line || /^(作詞|作曲|編曲|演唱|原唱|監製|製作|詞|曲|lyrics?|composer)\s*[:：]/i.test(line)) return;
       // 對唱標記「男：」「合：」不算歌詞
       const body = line.replace(/^[^:：]{1,3}[:：]/, '');
-      body.split(/[^\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}ーA-Za-z0-9]+/u).filter(Boolean).forEach((piece) => {
-        const chars = [...piece];
-        const parts = Math.ceil(chars.length / LYRIC_PART_MAX);
-        const size = Math.ceil(chars.length / parts);
-        for (let index = 0; index < chars.length; index += size) phrases.push(chars.slice(index, index + size).join(''));
+      body.split(/[^\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}ーA-Za-z0-9]+/u).filter(Boolean).forEach((piece) => clauses.push(lyricWords(piece)));
+    });
+    return clauses;
+  }
+
+  // 給「歌詞曲名」跟曲名混著拼的短句：子句 6 字內整句用，太長就照詞湊成 6 字內的幾段
+  function lyricPhrases(text) {
+    const phrases = [];
+    lyricClauses(text).forEach((words) => {
+      const chunks = [];
+      let chunk = '';
+      words.forEach((word) => {
+        if (chunk && chunk.length + word.length > LYRIC_PART_MAX) {
+          chunks.push(chunk);
+          chunk = '';
+        }
+        // 開頭是虛詞就黏在上一段後面（多 1～2 字沒關係）
+        if (!chunk && chunks.length && LYRIC_LEADING_PARTICLES.test(word) && word.length <= 2) chunks[chunks.length - 1] += word;
+        else chunk += word;
       });
+      // 句尾只剩一個字（「旅途裡」的「裡」）單獨不成詞，黏回前一段
+      if (chunk.length === 1 && chunks.length) chunks[chunks.length - 1] += chunk;
+      else if (chunk) chunks.push(chunk);
+      phrases.push(...chunks);
     });
     return [...new Set(phrases)];
+  }
+
+  // 只用歌詞時：從某句的某個詞開頭，照歌詞原本的順序往後接詞，名稱就是歌詞裡連著的一段（不跳句亂拼）。
+  // 那句接完已經夠最少字數就停在句尾；從句首開始、整句都不夠長才接下一句（從句中開始不跨句，免得「路別害怕」這種半句接半句）
+  function randomLyricName(clauses, minLength, maxLength) {
+    if (!clauses.length) return '';
+    const target = minLength + Math.floor(Math.random() * (maxLength - minLength + 1));
+    let clauseIndex = Math.floor(Math.random() * clauses.length);
+    let words = clauses[clauseIndex];
+    const starts = words.map((word, index) => index).filter((index) => !LYRIC_LEADING_PARTICLES.test(words[index]));
+    if (!starts.length) return '';
+    let wordIndex = pickFrom(starts);
+    const fromClauseStart = wordIndex === 0;
+    let name = '';
+    while (name.length < target) {
+      if (wordIndex >= words.length) {
+        if (name.length >= minLength || !fromClauseStart || ++clauseIndex >= clauses.length) break;
+        words = clauses[clauseIndex];
+        wordIndex = 0;
+      }
+      const word = words[wordIndex];
+      if (name.length + word.length > maxLength) break;
+      name += word;
+      wordIndex++;
+    }
+    return name;
   }
 
   // 字池一行一池：第 N 行給模板的 {字N}；空行＝那個位置照系列亂取
@@ -21828,7 +21882,13 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     // 只填固定字沒寫 {字}、{數}：每個名稱會一模一樣，當成固定字開頭、後面亂取
     const template = typedTemplate && !/\{字\d*\}|\{數\}/.test(typedTemplate) ? `${typedTemplate}{字}` : typedTemplate;
     const slots = (template.match(/\{字\}/g) || []).length;
-    const randomPart = (slotMin, slotMax) => (keywords.length ? randomKeywordPart(keywords, groups, slotMin, slotMax) : randomNamePart(groups, slotMin, slotMax));
+    // 有貼歌詞：「只用貼上的歌詞」每個名稱都取歌詞裡連著的一段；「歌詞曲名」一半這樣、一半跟曲名混拼
+    const lyricClauseList = ['lyrics', 'song'].includes(config.randomStyle) ? lyricClauses(config.randomLyrics) : [];
+    const randomPart = (slotMin, slotMax) => {
+      if (keywords.length) return randomKeywordPart(keywords, groups, slotMin, slotMax);
+      if (lyricClauseList.length && (config.randomStyle === 'lyrics' || Math.random() < 0.5)) return randomLyricName(lyricClauseList, slotMin, slotMax) || randomNamePart(groups, slotMin, slotMax);
+      return randomNamePart(groups, slotMin, slotMax);
+    };
     // 那一行字池空白就從系列抽一個詞
     const poolWord = (index) => {
       const pool = pools[index - 1];
@@ -22556,7 +22616,7 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
       if (input.type === 'checkbox') input.checked = Boolean(value);
       else if (document.activeElement !== input) input.value = value ?? '';
     });
-    const lyricCount = lyricPhrases(config.randomLyrics).length;
+    const lyricCount = lyricClauses(config.randomLyrics).length;
     panel.querySelector('[data-role="name-lyrics-count"]').textContent = lyricCount ? `歌詞切成 ${lyricCount} 句${['song', 'lyrics'].includes(config.randomStyle) ? '' : '（系列要選「歌詞曲名」或「只用貼上的歌詞」才會用）'}` : '';
     renderNameTestStatus();
     renderNameTestTargets(config);
