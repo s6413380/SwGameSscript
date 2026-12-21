@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         愛吉吉
 // @namespace    local.auto-clicker
-// @version      7.47
+// @version      7.48
 // @description  原地狩獵，可輔助移動到目標關卡（含子區域與地形切換）；可鍛造；體力與血條低時輔助用道具補給；統計戰鬥傷害、治療、控制、擊殺
 // @match        https://myteam.swordgale.online/*
 // @grant        none
@@ -757,6 +757,8 @@
     equipBuyFromId: 0,
     equipBuyCount: 4,
     equipBuyPrice: 100000,
+    // 可替換的備品剩這麼多件以下就先買（0＝等到一件都沒有才買）
+    equipBuySpareBelow: 1,
     // 這個帳號當賣方：收到自己帳號的缺裝備要求就挑最接近需求的掛上去（鎖定🔒、保留🚫的不賣）
     equipSellEnabled: false,
     // 賣方掛單的留言：用頓號、逗號分隔好幾句，每件隨機挑一句；空白＝用內建的幾句普通留言
@@ -2051,6 +2053,8 @@
         <label class="row"><input data-field="equipBuyEnabled" type="checkbox" style="flex:none;width:auto"> 換裝找不到可替換的裝備時，請另一個帳號掛單，這個帳號買下</label>
         <div class="row">賣方帳號 ID<input data-field="equipBuyFromId" type="number" min="0" style="width:90px;flex:none"> 一次<input data-field="equipBuyCount" type="number" min="1" max="8" style="width:46px;flex:none">件</div>
         <div class="row">每件價格<input data-field="equipBuyPrice" type="number" min="1" style="width:100px;flex:none">（錢付給賣方帳號）</div>
+        <div class="row">備品剩<input data-field="equipBuySpareBelow" type="number" min="0" max="10" style="width:46px;flex:none">件以下就先買（0＝用完才買）</div>
+        <div class="hint">用完才買的話：送出要求後先照常打，不退組、不暫停、不改去別關（身上那件耐久會繼續掉）；買到就換上繼續，沒買到才照「沒有可替換的裝備」的設定退組、改去別關或暫停。因為缺裝備暫停的，之後買到了會自己按回開始</div>
         <label class="row"><input data-field="equipSellEnabled" type="checkbox" style="flex:none;width:auto"> 這個帳號當賣方：接受自己帳號的缺裝備要求</label>
         <div class="row">掛單留言<input data-field="equipSellMessages" placeholder="便宜賣、用不到了、出清（空白用內建的）" style="flex:1;min-width:0"></div>
         <div class="hint">兩邊都要填一樣的「雲端密語」（這個分頁最上面），沒填不會動。買方換裝缺某個部位時，把換裝條件（類型、攻防智幸重量上下限、附魔、耐久門檻）加密傳上雲端；賣方約 30 秒內看到，從閒置的裝備挑「剛好過門檻、最接近」的掛上（例如要智慧 2000 就給最接近 2000 的，不會給 5000 的），鎖定🔒、保留🚫的不賣；掛單留言是普通的話（每件隨機挑一句），不放暗號；賣方掛好後把那幾筆掛單的編號加密傳回，買方只買編號、賣家帳號、價格都對的那幾件，買到就讓換裝重找。價格設高一點別人才不會搶，錢只是在自己兩個帳號之間移動；錢不夠買 N 件就少要幾件。同一個角色同一個部位 15 分鐘內只要一次</div>
@@ -4507,7 +4511,7 @@
   const EQUIP_SUPPLY_LISTED_MILLISECONDS = 5 * 60000;
   const EQUIP_SUPPLY_BUY_MILLISECONDS = 90000;
   const EQUIP_SUPPLY_COOLDOWN_MILLISECONDS = 15 * 60000;
-  const equipSupply = { busy: false, lastAt: new Map() };
+  const equipSupply = { busy: false, lastAt: new Map(), pending: null, pendingKey: '', pausedMessage: '', spareCheckedAt: 0 };
 
   // 跟換裝挑裝備的條件一樣：個別設定的部位條件優先，沒設才用共用的「用條件挑」或勾選清單
   function equipSupplySpec(settings, { heroId, part, heldType, worn }) {
@@ -4660,16 +4664,58 @@
 
   // 買方：不等它（換裝流程照常走，暫停、去別關都照設定），買到就讓換裝重找
   function requestEquipmentSupply(settings, need) {
-    if (!settings.equipBuyEnabled || equipSupply.busy || !need || !need.part) return;
+    if (!settings.equipBuyEnabled || !need || !need.part) return null;
     const key = `${need.heroId}|${need.part.id}`;
-    if (Date.now() - (equipSupply.lastAt.get(key) || 0) < EQUIP_SUPPLY_COOLDOWN_MILLISECONDS) return;
+    // 同一個部位正在買（例如快用完先買的那次還沒好）：等那一次的結果
+    if (equipSupply.busy) return equipSupply.pendingKey === key ? equipSupply.pending : null;
+    if (Date.now() - (equipSupply.lastAt.get(key) || 0) < EQUIP_SUPPLY_COOLDOWN_MILLISECONDS) return null;
     equipSupply.lastAt.set(key, Date.now());
     equipSupply.busy = true;
-    runEquipmentSupply(settings, need)
-      .catch((error) => equipSupplyLog(error.message))
+    equipSupply.pendingKey = key;
+    equipSupply.pending = runEquipmentSupply(settings, need)
+      .then((bought) => {
+        if (bought) resumeAfterEquipSupply();
+        return bought;
+      })
+      .catch((error) => {
+        equipSupplyLog(error.message);
+        return 0;
+      })
       .finally(() => {
         equipSupply.busy = false;
+        equipSupply.pendingKey = '';
       });
+    return equipSupply.pending;
+  }
+
+  // 因為缺裝備暫停的（暫停訊息沒被別的蓋掉、人也還沒自己按開始），買到就按回開始
+  function resumeAfterEquipSupply() {
+    const message = equipSupply.pausedMessage;
+    if (!message || state.running || dashboard.alert !== message) return;
+    equipSupply.pausedMessage = '';
+    equipSupplyLog('買到裝備了，剛才因為缺裝備暫停的狩獵自動繼續');
+    start(false);
+  }
+
+  // 備品快用完就先買：每 2 分鐘看一次身上每件監看的裝備還有幾件能換
+  const EQUIP_SPARE_CHECK_MILLISECONDS = 120000;
+  function checkEquipSpares(settings) {
+    const limit = Math.floor(Number(settings.equipBuySpareBelow) || 0);
+    if (!settings.equipBuyEnabled || limit < 1 || !settings.equipApiEnabled || !state.running || state.forgeMode || equipSupply.busy) return;
+    if (Date.now() - equipSupply.spareCheckedAt < EQUIP_SPARE_CHECK_MILLISECONDS || !state.equipments.length) return;
+    equipSupply.spareCheckedAt = Date.now();
+    const blocked = autoEquipBlockedIds(settings);
+    for (const worn of state.equipments.filter((equipment) => isMonitoredEquipment(settings, equipment))) {
+      const part = equipPartOf(worn.type);
+      if (!part) continue;
+      const spares = state.equipments.filter((equipment) => isReplacementCandidate(settings, worn, equipment, blocked)).length;
+      if (spares > limit) continue;
+      const hero = state.heroStats.get(worn.equipped);
+      if (requestEquipmentSupply(settings, { heroId: worn.equipped, part, heldType: worn.type, worn: null })) {
+        equipSupplyLog(`${hero ? hero.name : worn.equipped} 的${worn.type}備品只剩 ${spares} 件，先買`);
+        return;
+      }
+    }
   }
 
   async function runEquipmentSupply(settings, need) {
@@ -4709,6 +4755,7 @@
     if (!bought.length) throw new Error('對方說掛好了，但市場上找不到（可能被別人買走或還沒更新）');
     equipSupplyLog(`買到 ${bought.length} 件：${bought.join('、')}，換裝會重找`);
     showToast(`缺裝備：從帳號 ${sellerId} 買到 ${bought.length} 件`);
+    return bought.length;
   }
 
   // 只買這三樣都對的：賣方加密傳回的掛單編號、賣家 id（遊戲伺服器給的，別人改不了）、約定的價格；
@@ -8096,6 +8143,25 @@
     return bossPartyOn(settings) ? randomGap(500, 1200) : randomGap(minimum, maximum);
   }
 
+  // 沒有可替換的裝備：照設定退組、改去別關或暫停。later＝買裝備失敗後才處理（狩獵已經照常在跑，不用再接下一步）
+  async function noReplacementFallback(settings, { who, reason, detail, manual, finish = null, later = false }) {
+    if (settings.equipEmptyLeaveParty && inPartyNow()) await leaveParty(reason);
+    // 改去設定的關卡（通常是比較好打、不太耗耐久的地方），自動移動會接手走過去
+    if (!manual && settings.equipEmptyMoveEnabled && settings.equipEmptyArea) {
+      if (!isEscapeTarget(settings, 'equipEmpty')) escapeTo(settings, 'equipEmpty', reason);
+      if (!later) continueAfterItem(readSettingsFromPanel());
+      return;
+    }
+    if (!manual && settings.equipApiPauseWhenEmpty) {
+      const message = `${reason}，已暫停（${detail}）`;
+      pauseWithAlert(message);
+      equipSupply.pausedMessage = message;
+      return;
+    }
+    setStatus(`${who}：沒有可替換的閒置裝備，本輪不再換（${detail}）`);
+    if (finish) finish();
+  }
+
   async function swapEquipmentByApi(settings, worn, { onDone = null, isCancelled = null, manual = false } = {}) {
     const runId = state.runId;
     const cancelled = isCancelled || (() => runId !== state.runId);
@@ -8122,21 +8188,20 @@
       const detail = explainNoReplacement(settings, worn);
       equipSkipReasons.set(worn.id, `沒有可替換的閒置裝備（${detail}）`);
       logItemUse(`${who} ✗ 沒有可替換的閒置裝備：${detail}`);
-      requestEquipmentSupply(settings, { heroId, part: equipPartOf(worn.type), heldType: worn.type, worn });
+      const supply = requestEquipmentSupply(settings, { heroId, part: equipPartOf(worn.type), heldType: worn.type, worn });
       const reason = `${hero ? hero.name : heroId} 的${worn.type}耐久 ${worn.dur}，沒有可替換的閒置裝備`;
-      if (settings.equipEmptyLeaveParty && inPartyNow()) await leaveParty(reason);
-      // 改去設定的關卡（通常是比較好打、不太耗耐久的地方），自動移動會接手走過去
-      if (!manual && settings.equipEmptyMoveEnabled && settings.equipEmptyArea) {
-        if (!isEscapeTarget(settings, 'equipEmpty')) escapeTo(settings, 'equipEmpty', reason);
-        continueAfterItem(readSettingsFromPanel());
+      if (supply && !manual) {
+        // 買的這幾分鐘照常打：不退組、不暫停；買不到才照設定處理
+        setStatus(`${who}：沒有可替換的，正在跟自己的帳號買，先照常打（不退組、不暫停）`);
+        const waitingRunId = state.runId;
+        supply.then((bought) => {
+          if (bought || waitingRunId !== state.runId || !state.running) return;
+          noReplacementFallback(readSettingsFromPanel(), { who, reason, detail, manual: false, later: true });
+        });
+        finish();
         return;
       }
-      if (!manual && settings.equipApiPauseWhenEmpty) {
-        pauseWithAlert(`${reason}，已暫停（${detail}）`);
-        return;
-      }
-      setStatus(`${who}：沒有可替換的閒置裝備，本輪不再換（${detail}）`);
-      finish();
+      await noReplacementFallback(settings, { who, reason, detail, manual, finish });
       return;
     }
     const fail = (message) => {
@@ -12555,6 +12620,7 @@
     syncCloud(settings);
     sampleMoney(settings);
     checkCloudTransfers(settings);
+    checkEquipSpares(settings);
     checkCardMarket(settings);
     pollPartyHuntInfo(settings);
     checkPartyInvites(settings);
