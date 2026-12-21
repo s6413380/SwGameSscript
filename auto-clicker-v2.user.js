@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         愛吉吉
 // @namespace    local.auto-clicker
-// @version      7.43
+// @version      7.44
 // @description  原地狩獵，可輔助移動到目標關卡（含子區域與地形切換）；可鍛造；體力與血條低時輔助用道具補給；統計戰鬥傷害、治療、控制、擊殺
 // @match        https://myteam.swordgale.online/*
 // @grant        none
@@ -242,6 +242,15 @@
   const ownNicknamesCache = { at: 0, names: [] };
   // 只讀不改的大紀錄：內容沒變就沿用上次解析好的（每次 JSON.parse 鍛造材料要 30ms 以上）
   const storageSnapshots = new Map();
+  // 寫的地方都是讀一份、改完存、就丟掉，所以存的那個物件可以直接當只讀快照
+  const SNAPSHOT_ON_WRITE_KEYS = new Set(['aijijiForgeMaterials', 'aijijiForgedEquipments', 'aijijiCloudEquipments']);
+  // 別的腳本（鍛造工具）的紀錄在 localStorage，每次 getItem 都複製好幾 MB；它改得不頻繁，幾秒內沿用
+  const FOREIGN_RAW_KEYS = new Set(['sgoBase.forgeMaterials', 'sgoEquipToolsForgeLog']);
+  const FOREIGN_RAW_MILLISECONDS = 3000;
+  const foreignRawCache = new Map();
+  const forgeMaterialSourceCache = new Map();
+  // 裝備清單跟上次一樣（同一批 id 和名稱）就不用再對配方、補紀錄
+  const equipmentListSeen = { signature: '', raws: '' };
   const forgeMaterialsCache = { raws: [], map: null };
   // 補不回配方的裝備：鍛造時間紀錄和配方紀錄都沒變時不用再試（每次讀裝備清單都重算很慢）
   const restoreTried = { key: '', ids: new Set() };
@@ -16663,10 +16672,12 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
                   state.equipments = equipments;
                   state.equipmentsAt = Date.now();
                 }
-                dropForeignForgeMaterials(equipments);
-                matchPendingForges(equipments);
-                rememberForgedEquipments(equipments);
-                restoreLostForgeMaterials(equipments);
+                if (equipmentListChanged(equipments)) {
+                  dropForeignForgeMaterials(equipments);
+                  matchPendingForges(equipments);
+                  rememberForgedEquipments(equipments);
+                  restoreLostForgeMaterials(equipments);
+                }
                 rememberLatestEquipments(equipments);
               } catch {
                 // 格式不對就不記，不影響遊戲
@@ -18489,7 +18500,9 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
 
   function writeJsonStorageUntimed(key, value) {
     if (BIG_STORAGE_KEYS.has(key)) {
-      writeBigStorage(key, JSON.stringify(value));
+      const raw = JSON.stringify(value);
+      writeBigStorage(key, raw);
+      if (SNAPSHOT_ON_WRITE_KEYS.has(key)) storageSnapshots.set(key, { raw, value });
       return;
     }
     try {
@@ -19862,6 +19875,20 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     writeJsonStorage(OWN_FORGE_MATERIALS_KEY, saved);
   }
 
+  // 同一批裝備（id、名稱）而且鍛造紀錄、待對上的爐都沒變：上次處理過了，結果會一樣
+  function equipmentListChanged(equipments) {
+    // 資料庫還沒開好時讀到的紀錄是空的，那時處理的結果不算數，不記
+    if (!bigStorage.db && !bigStorage.failed) return true;
+    const signature = `${ownNicknames().length}|` + equipments.map((equipment) => (equipment ? `${equipment.id}:${equipment.name}` : '')).join(',');
+    const raws = [OWN_FORGE_MATERIALS_KEY, FORGED_EQUIPMENTS_KEY, FORGE_PENDING_KEY, FORGE_DURATIONS_KEY].map(rawStorage);
+    const same = signature === equipmentListSeen.signature && raws.length === equipmentListSeen.raws.length && raws.every((raw, index) => raw === equipmentListSeen.raws[index]);
+    if (same) return false;
+    equipmentListSeen.signature = signature;
+    // 處理完紀錄可能會變，存處理前的：下次一樣的清單進來會再跑一次，第二次就沒事做、記下穩定的狀態
+    equipmentListSeen.raws = raws;
+    return true;
+  }
+
   function pendingForgesOf(pending, heroId) {
     const value = pending[heroId];
     if (Array.isArray(value)) return value.filter(Boolean);
@@ -20018,7 +20045,13 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     const raw = rawStorage(key);
     const cached = storageSnapshots.get(key);
     if (cached && cached.raw === raw) return cached.value;
-    const value = readJsonStorage(key, fallback);
+    const value = perfTimed(`讀 ${key}`, () => {
+      try {
+        return raw === null ? fallback : JSON.parse(raw);
+      } catch {
+        return fallback;
+      }
+    });
     storageSnapshots.set(key, { raw, value });
     return value;
   }
@@ -20369,25 +20402,41 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     return forgeMaterialsCache.map;
   }
 
-  function buildForgeMaterials() {
-    const byEquipment = new Map();
+  // 一個來源整理成 [[id, 材料]]，加上「刪掉的」清單；來源內容沒變就沿用（自己每開一爐只有自己那份會變）
+  function forgeMaterialSource(key) {
+    const isLog = key === 'sgoEquipToolsForgeLog';
+    const saved = storageSnapshot(key, isLog ? [] : {});
+    const cached = forgeMaterialSourceCache.get(key);
+    if (cached && cached.saved === saved) return cached;
+    const entries = [];
     const dropped = new Set();
-    [OWN_FORGE_MATERIALS_KEY, 'sgoBase.forgeMaterials'].forEach((key) => {
-      const saved = readJsonStorage(key, {});
-      if (!saved || typeof saved !== 'object') return;
+    if (isLog && Array.isArray(saved)) {
+      saved.forEach((entry) => {
+        if (!entry || !entry.equipmentId || !Array.isArray(entry.materials)) return;
+        entries.push([String(entry.equipmentId), entry.materials.map((item) => [String(item.name), Number(item.qty ?? item.quantity) || 0])]);
+      });
+    } else if (!isLog && saved && typeof saved === 'object') {
       Object.entries(saved).forEach(([id, entry]) => {
         if (key === OWN_FORGE_MATERIALS_KEY && entry && entry.dropped) dropped.add(String(id));
-        if (dropped.has(String(id)) || byEquipment.has(String(id)) || !entry || !Array.isArray(entry.materials)) return;
-        byEquipment.set(String(id), entry.materials.map(([name, quantity]) => [String(name), Number(quantity) || 0]));
-      });
-    });
-    const log = readJsonStorage('sgoEquipToolsForgeLog', []);
-    if (Array.isArray(log)) {
-      log.forEach((entry) => {
-        if (!entry || !entry.equipmentId || !Array.isArray(entry.materials) || byEquipment.has(String(entry.equipmentId)) || dropped.has(String(entry.equipmentId))) return;
-        byEquipment.set(String(entry.equipmentId), entry.materials.map((item) => [String(item.name), Number(item.qty ?? item.quantity) || 0]));
+        if (!entry || !Array.isArray(entry.materials)) return;
+        entries.push([String(id), entry.materials.map(([name, quantity]) => [String(name), Number(quantity) || 0])]);
       });
     }
+    const source = { saved, entries, dropped };
+    forgeMaterialSourceCache.set(key, source);
+    return source;
+  }
+
+  function buildForgeMaterials() {
+    const byEquipment = new Map();
+    const sources = [OWN_FORGE_MATERIALS_KEY, 'sgoBase.forgeMaterials', 'sgoEquipToolsForgeLog'].map(forgeMaterialSource);
+    const dropped = sources[0].dropped;
+    sources.forEach(({ entries }) => {
+      entries.forEach(([id, materials]) => {
+        if (dropped.has(id) || byEquipment.has(id)) return;
+        byEquipment.set(id, materials);
+      });
+    });
     return byEquipment;
   }
 
@@ -20405,7 +20454,16 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
 
   function rawStorage(key) {
     try {
-      return BIG_STORAGE_KEYS.has(key) && bigStorage.values.has(key) ? bigStorage.values.get(key) : localStorage.getItem(key);
+      if (BIG_STORAGE_KEYS.has(key) && bigStorage.values.has(key)) return bigStorage.values.get(key);
+      if (FOREIGN_RAW_KEYS.has(key)) {
+        const cached = foreignRawCache.get(key);
+        if (cached && Date.now() - cached.at < FOREIGN_RAW_MILLISECONDS) return cached.raw;
+        const raw = localStorage.getItem(key);
+        // 內容一樣就沿用同一個字串，後面比對「有沒有變」是比參照，不用逐字比幾 MB
+        foreignRawCache.set(key, { at: Date.now(), raw: cached && cached.raw === raw ? cached.raw : raw });
+        return foreignRawCache.get(key).raw;
+      }
+      return localStorage.getItem(key);
     } catch {
       return null;
     }
@@ -20442,14 +20500,14 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
 
   function cloudRecordEntries() {
     const raw = rawStorage(CLOUD_EQUIPMENTS_KEY);
-    if (raw !== cloudRecordsCache.raw) Object.assign(cloudRecordsCache, { raw, entries: Object.entries(readJsonStorage(CLOUD_EQUIPMENTS_KEY, {})) });
+    if (raw !== cloudRecordsCache.raw) Object.assign(cloudRecordsCache, { raw, entries: Object.entries(storageSnapshot(CLOUD_EQUIPMENTS_KEY, {})) });
     return cloudRecordsCache.entries;
   }
 
   function forgedRecordsUntimed() {
     const records = new Map(cloudRecordEntries());
-    const own = readJsonStorage(FORGED_EQUIPMENTS_KEY, {});
-    const ownForges = readJsonStorage(OWN_FORGE_MATERIALS_KEY, {});
+    const own = storageSnapshot(FORGED_EQUIPMENTS_KEY, {});
+    const ownForges = storageSnapshot(OWN_FORGE_MATERIALS_KEY, {});
     readForgeMaterials().forEach((materials, id) => {
       if (own[id]) records.set(id, { ...own[id], materials, skills: ownForges[id] && ownForges[id].skills, heroId: ownForges[id] && ownForges[id].heroId });
     });
@@ -25076,7 +25134,9 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     // 沒有新的也要整理一次（更新前已經存了很多）
     if (!rows.length && cloudEquipmentsTrimChecked) return 0;
     cloudEquipmentsTrimChecked = true;
-    const saved = readJsonStorage(CLOUD_EQUIPMENTS_KEY, {});
+    const view = storageSnapshot(CLOUD_EQUIPMENTS_KEY, {});
+    // 只加、刪鍵，不改裡面的物件，淺複製就夠
+    const saved = { ...view };
     // 自己傳上去的會再被抓回來，本機已經有了就不用存
     const own = readForgeMaterials();
     let added = 0;
