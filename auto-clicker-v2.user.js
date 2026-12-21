@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         愛吉吉
 // @namespace    local.auto-clicker
-// @version      7.46
+// @version      7.47
 // @description  原地狩獵，可輔助移動到目標關卡（含子區域與地形切換）；可鍛造；體力與血條低時輔助用道具補給；統計戰鬥傷害、治療、控制、擊殺
 // @match        https://myteam.swordgale.online/*
 // @grant        none
@@ -2021,6 +2021,11 @@
 
     <div data-tab="transfer">
       <div class="hint">用拍賣在自己的帳號之間轉移：這邊按下去後，另一個帳號會輔助掛單或買下。兩個帳號的遊戲分頁都要開著、「總覽」回報要打開、中繼站要開著。防搶：買方先待命（每 0.5 秒查拍賣），確定待命了才掛單，一出現就買；掛單留言放一組暗號，買方核對賣家、價格、暗號都對才買</div>
+      <fieldset class="group">
+        <legend>雲端密語（自己的每個帳號都填一樣的）</legend>
+        <div class="row">雲端密語<input data-field="transferSecret" type="password" autocomplete="off" placeholder="自己取一串字，別用遊戲密碼" style="flex:1;min-width:0"></div>
+        <div class="hint">走雲端的轉金幣、轉角色、缺裝備購買都靠這個加密：拿到試算表網址的人只看到亂碼，也只接受同一組密語寫的要求（別人假冒你的帳號寫的會被略過）。缺裝備購買沒填不會動。組隊邀請要給別的玩家看，不加密</div>
+      </fieldset>
       <div class="row">對象帳號<select data-role="transfer-target" style="flex:1;min-width:0;padding:3px;color:#fff;background:#2a2a30;border:1px solid #44444c;border-radius:5px"></select><button data-action="transfer-refresh">重新讀取</button></div>
       <div class="row">或輸入對方帳號 ID<input data-role="transfer-target-id" type="number" min="1" placeholder="對方面板上看得到" style="width:110px;flex:none"></div>
       <div class="hint" data-role="transfer-me"></div>
@@ -2033,8 +2038,6 @@
         <div class="hint">做法：請對方把 1 個材料掛成這個價格，這個帳號再買下。拍賣沒有手續費，金額全部到對方；別人不會花大錢買 1 個泥土，不怕被搶</div>
         <label class="row"><input data-field="transferCloudEnabled" type="checkbox" style="flex:none;width:auto"> 接受雲端轉帳（每 30 秒看一次雲端有沒有要這個帳號掛單）</label>
         <div class="hint">對方在中繼站上就直接傳（幾秒）；不在（例如在別台電腦）就透過雲端試算表慢慢傳：收錢那邊要勾上面這格，約 30～60 秒掛單，這邊最多等 3 分鐘、掛上就買</div>
-        <div class="row">雲端密語<input data-field="transferSecret" type="password" autocomplete="off" placeholder="自己的帳號都填同一組" style="flex:1;min-width:0"></div>
-        <div class="hint">填了以後，雲端上的轉帳（轉金幣、轉角色）整筆加密，拿到試算表網址的人看不到誰轉給誰、多少錢、暗號；也只接受同一組密語寫的要求，別人假冒你的帳號寫的會被略過。自己的每個帳號都要填一樣的，不然彼此讀不到。組隊邀請要給別的玩家看，不加密</div>
       </fieldset>
       <fieldset class="group">
         <legend>轉角色給對方</legend>
@@ -2050,9 +2053,15 @@
         <div class="row">每件價格<input data-field="equipBuyPrice" type="number" min="1" style="width:100px;flex:none">（錢付給賣方帳號）</div>
         <label class="row"><input data-field="equipSellEnabled" type="checkbox" style="flex:none;width:auto"> 這個帳號當賣方：接受自己帳號的缺裝備要求</label>
         <div class="row">掛單留言<input data-field="equipSellMessages" placeholder="便宜賣、用不到了、出清（空白用內建的）" style="flex:1;min-width:0"></div>
-        <div class="hint">兩邊都要填一樣的「雲端密語」（上面轉金幣那格），沒填不會動。買方換裝缺某個部位時，把換裝條件（類型、攻防智幸重量上下限、附魔、耐久門檻）加密傳上雲端；賣方約 30 秒內看到，從閒置的裝備挑「剛好過門檻、最接近」的掛上（例如要智慧 2000 就給最接近 2000 的，不會給 5000 的），鎖定🔒、保留🚫的不賣；掛單留言是普通的話（每件隨機挑一句），不放暗號；賣方掛好後把那幾筆掛單的編號加密傳回，買方只買編號、賣家帳號、價格都對的那幾件，買到就讓換裝重找。價格設高一點別人才不會搶，錢只是在自己兩個帳號之間移動；錢不夠買 N 件就少要幾件。同一個角色同一個部位 15 分鐘內只要一次</div>
+        <div class="hint">兩邊都要填一樣的「雲端密語」（這個分頁最上面），沒填不會動。買方換裝缺某個部位時，把換裝條件（類型、攻防智幸重量上下限、附魔、耐久門檻）加密傳上雲端；賣方約 30 秒內看到，從閒置的裝備挑「剛好過門檻、最接近」的掛上（例如要智慧 2000 就給最接近 2000 的，不會給 5000 的），鎖定🔒、保留🚫的不賣；掛單留言是普通的話（每件隨機挑一句），不放暗號；賣方掛好後把那幾筆掛單的編號加密傳回，買方只買編號、賣家帳號、價格都對的那幾件，買到就讓換裝重找。價格設高一點別人才不會搶，錢只是在自己兩個帳號之間移動；錢不夠買 N 件就少要幾件。同一個角色同一個部位 15 分鐘內只要一次</div>
       </fieldset>
       <div data-role="transfer-log" class="hint"></div>
+      <fieldset class="group">
+        <legend>轉移紀錄</legend>
+        <div class="row"><span class="tabs" style="flex:1"><button data-action="transfer-history-view" data-view="deal">只看成交</button><button data-action="transfer-history-view" data-view="all">全部</button></span><button data-action="transfer-history-clear" style="flex:none">清除</button></div>
+        <div data-role="transfer-history" style="font-size:12px;max-height:300px;overflow:auto"></div>
+        <div class="hint">這個帳號的轉金幣、轉角色、缺裝備買賣都記在這裡（最近 300 筆，只存在這個瀏覽器）；綠色是成交（買到、被買走），黃色是掛單，紅色是失敗</div>
+      </fieldset>
     </div>
 
     <div data-tab="draw">
@@ -2768,6 +2777,7 @@
       renderPracticeHeroes();
       if (Date.now() - loadMining().heroesAt > 60000) readMiningHeroes(readSettingsFromPanel()).catch((error) => practiceLog(`讀取角色失敗（${error.message}）`));
     }
+    if (tabId === 'transfer') renderTransferHistory();
     if (tabId === 'transfer') refreshTransferChoices(readSettingsFromPanel()).catch((error) => transferLog(`讀取帳號或角色失敗（${error.message}）`));
     panel.querySelectorAll('[data-tab]').forEach((section) => {
       section.style.display = section.dataset.tab === tabId ? '' : 'none';
@@ -4289,6 +4299,48 @@
   function transferLog(message) {
     setStatus(`［轉移］${message}`);
     panel.querySelector('[data-role="transfer-log"]').textContent = message;
+    rememberTransferHistory(message);
+  }
+
+  // 轉移的每一句都留著，之後才查得到什麼時候、跟誰、轉了什麼
+  const TRANSFER_HISTORY_KEY = 'aijijiTransferHistory';
+  const TRANSFER_HISTORY_LIMIT = 300;
+  const TRANSFER_HISTORY_NOISE = /^(已重新讀取|讀取失敗|讀取帳號或角色失敗|等「)/;
+  const transferHistoryView = { mode: 'deal' };
+
+  function transferHistoryKind(message) {
+    if (/買下|買到 \d+ 件|已被「.*」買走/.test(message)) return 'deal';
+    if (/失敗|沒辦法|不夠|拒絕|沒回應|找不到|不一樣，不買|買不到|沒有符合|沒傳|等不到/.test(message)) return 'fail';
+    if (/掛單|掛了|掛成|撤回/.test(message)) return 'list';
+    return 'info';
+  }
+
+  function rememberTransferHistory(message) {
+    if (TRANSFER_HISTORY_NOISE.test(message)) return;
+    const history = readJsonStorage(TRANSFER_HISTORY_KEY, []);
+    const list = Array.isArray(history) ? history : [];
+    list.push({ at: Date.now(), kind: transferHistoryKind(message), text: String(message).slice(0, 300) });
+    writeJsonStorage(TRANSFER_HISTORY_KEY, list.slice(-TRANSFER_HISTORY_LIMIT));
+    renderTransferHistory();
+  }
+
+  function renderTransferHistory() {
+    const box = panel.querySelector('[data-role="transfer-history"]');
+    if (!box) return;
+    panel.querySelectorAll('[data-action="transfer-history-view"]').forEach((button) => button.toggleAttribute('data-active', button.dataset.view === transferHistoryView.mode));
+    const history = readJsonStorage(TRANSFER_HISTORY_KEY, []);
+    const rows = (Array.isArray(history) ? history : []).filter((entry) => transferHistoryView.mode === 'all' || entry.kind === 'deal').slice().reverse();
+    if (!rows.length) {
+      box.innerHTML = `<div class="hint">${transferHistoryView.mode === 'all' ? '還沒有轉移紀錄' : '還沒有成交紀錄（按「全部」看掛單、失敗等訊息）'}</div>`;
+      return;
+    }
+    const colors = { deal: '#86efac', list: '#fbbf24', fail: '#fca5a5', info: '#ccc' };
+    box.innerHTML = `<table class="combat">${rows
+      .map((entry) => {
+        const time = new Date(entry.at).toLocaleString('zh-TW', { hour12: false, month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' });
+        return `<tr><td style="white-space:nowrap;color:#888;vertical-align:top">${escapeHtml(time)}</td><td style="white-space:normal;color:${colors[entry.kind] || '#ccc'}">${escapeHtml(String(entry.text).replace(/^轉移：/, ''))}</td></tr>`;
+      })
+      .join('')}</table>`;
   }
 
   // 同一個帳號可能開好幾個分頁，取最近回報的那個
@@ -16348,6 +16400,14 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
         () => setStatus('已複製效能檢查'),
         () => setStatus('複製失敗，請直接選取文字複製')
       );
+    } else if (action === 'transfer-history-view') {
+      transferHistoryView.mode = event.target.dataset.view === 'all' ? 'all' : 'deal';
+      renderTransferHistory();
+    } else if (action === 'transfer-history-clear') {
+      if (confirm('清除這個帳號的轉移紀錄？')) {
+        writeJsonStorage(TRANSFER_HISTORY_KEY, []);
+        renderTransferHistory();
+      }
     } else if (action === 'trim-foreign-forge') {
       trimForeignForgeMaterials().catch((error) => setStatus(`整理失敗，沒有刪任何東西（${error.message}）`));
     } else if (action === 'perf-reset') {
