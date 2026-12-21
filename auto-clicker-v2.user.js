@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         愛吉吉
 // @namespace    local.auto-clicker
-// @version      7.39
+// @version      7.40
 // @description  原地狩獵，可輔助移動到目標關卡（含子區域與地形切換）；可鍛造；體力與血條低時輔助用道具補給；統計戰鬥傷害、治療、控制、擊殺
 // @match        https://myteam.swordgale.online/*
 // @grant        none
@@ -21719,11 +21719,35 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
   // 之後只在詞與詞之間切，「世界」「時候」這種詞不會被切開
   const LYRIC_PART_MAX = 6;
   // 這些字放在名稱開頭讀起來不通（「的快樂」「了無痕」），不當起點，切段時黏回前一段
-  const LYRIC_LEADING_PARTICLES = /^[的了著地得過嗎呢吧啊呀喔哦嘛之]/;
+  const LYRIC_LEADING_PARTICLES = /^[的了著地得嗎呢吧啊呀喔哦嘛之]/;
+  // 名稱結尾是這些字讀起來沒講完（「美麗的」「照在」「最荒唐的夢與」），能拿掉就拿掉
+  const LYRIC_TRAILING_WORDS = /^(的|在|被|與|和|跟|對|將|把|讓|給|是|都|又|也|而|就|從|向|往|為|於|之|照在|我來)$/;
   const lyricSegmenter = typeof Intl !== 'undefined' && Intl.Segmenter ? new Intl.Segmenter('zh-Hant', { granularity: 'word' }) : null;
 
+  // 斷詞對歌詞常切出一串單字（「在|你|無|助」「長|亭|外」），從中間切會變「助的時候」；
+  // 連著的單字（虛詞除外）併成一塊當一個詞，名稱只在塊和詞之間切
   function lyricWords(clause) {
-    return lyricSegmenter ? [...lyricSegmenter.segment(clause)].map((part) => part.segment).filter(Boolean) : [...clause];
+    const words = lyricSegmenter ? [...lyricSegmenter.segment(clause)].map((part) => part.segment).filter(Boolean) : [...clause];
+    const merged = [];
+    // 單字併成的塊斷詞常常切錯（「阿公|仔|舉」），名稱不從這種塊開頭（句首除外）
+    merged.runs = new Set();
+    let run = '';
+    const flush = () => {
+      if (!run) return;
+      merged.runs.add(merged.length);
+      merged.push(run);
+      run = '';
+    };
+    words.forEach((word) => {
+      if (word.length === 1 && !LYRIC_LEADING_PARTICLES.test(word)) {
+        run += word;
+        return;
+      }
+      flush();
+      merged.push(word);
+    });
+    flush();
+    return merged;
   }
 
   // 回傳子句陣列，每句是詞的陣列，照歌詞原本的順序
@@ -21769,23 +21793,27 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     const target = minLength + Math.floor(Math.random() * (maxLength - minLength + 1));
     let clauseIndex = Math.floor(Math.random() * clauses.length);
     let words = clauses[clauseIndex];
-    const starts = words.map((word, index) => index).filter((index) => !LYRIC_LEADING_PARTICLES.test(words[index]));
+    const starts = words.map((word, index) => index).filter((index) => !LYRIC_LEADING_PARTICLES.test(words[index]) && (index === 0 || !(words.runs && words.runs.has(index))));
     if (!starts.length) return '';
-    let wordIndex = pickFrom(starts);
+    // 一半從句首開始：整句或句子的前半最像原本的歌詞
+    let wordIndex = starts[0] === 0 && Math.random() < 0.5 ? 0 : pickFrom(starts);
     const fromClauseStart = wordIndex === 0;
-    let name = '';
-    while (name.length < target) {
+    const picked = [];
+    let length = 0;
+    while (length < target) {
       if (wordIndex >= words.length) {
-        if (name.length >= minLength || !fromClauseStart || ++clauseIndex >= clauses.length) break;
+        if (length >= minLength || !fromClauseStart || ++clauseIndex >= clauses.length) break;
         words = clauses[clauseIndex];
         wordIndex = 0;
       }
       const word = words[wordIndex];
-      if (name.length + word.length > maxLength) break;
-      name += word;
+      if (length + word.length > maxLength) break;
+      picked.push(word);
+      length += word.length;
       wordIndex++;
     }
-    return name;
+    while (picked.length > 1 && LYRIC_TRAILING_WORDS.test(picked[picked.length - 1]) && length - picked[picked.length - 1].length >= minLength) length -= picked.pop().length;
+    return picked.join('');
   }
 
   // 字池一行一池：第 N 行給模板的 {字N}；空行＝那個位置照系列亂取
@@ -21886,7 +21914,15 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     const lyricClauseList = ['lyrics', 'song'].includes(config.randomStyle) ? lyricClauses(config.randomLyrics) : [];
     const randomPart = (slotMin, slotMax) => {
       if (keywords.length) return randomKeywordPart(keywords, groups, slotMin, slotMax);
-      if (lyricClauseList.length && (config.randomStyle === 'lyrics' || Math.random() < 0.5)) return randomLyricName(lyricClauseList, slotMin, slotMax) || randomNamePart(groups, slotMin, slotMax);
+      // 只用歌詞時取不到就重抽，不退回亂拼（會拼出「夕陽山外山一壺濁酒古道邊」這種跳句的）
+      if (config.randomStyle === 'lyrics' && lyricClauseList.length) {
+        for (let attempt = 0; attempt < 8; attempt++) {
+          const name = randomLyricName(lyricClauseList, slotMin, slotMax);
+          if (name.length >= slotMin) return name;
+        }
+        return '';
+      }
+      if (lyricClauseList.length && Math.random() < 0.5) return randomLyricName(lyricClauseList, slotMin, slotMax) || randomNamePart(groups, slotMin, slotMax);
       return randomNamePart(groups, slotMin, slotMax);
     };
     // 那一行字池空白就從系列抽一個詞
@@ -22755,7 +22791,8 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
 
   // 雲端大家今天的自測：同名稱照件數加權平均；只收換算成測名表尺度的，不同鍛造師、配方才比得起來
   const CLOUD_NAME_TESTS_KEY = 'aijijiCloudNameTests';
-  function cloudNameTestEntries(type) {
+  // withOwnScale：也回傳沒換算的（各自的尺度，跟換算過的不能直接比；輔助換名稱不用）
+  function cloudNameTestEntries(type, withOwnScale = false) {
     const saved = readJsonStorage(CLOUD_NAME_TESTS_KEY, null);
     const today = localDayKey(Date.now());
     if (!saved || saved.day !== today || !Array.isArray(saved.rows)) return [];
@@ -22764,36 +22801,59 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
       if (!Array.isArray(row)) return;
       const [, day, hero, , , , rowType, , rawName, count, ...rest] = row;
       const name = String(rawName || '').trim();
-      if (String(day) !== today || rowType !== type || !name || !String(rest[7] || '').startsWith('換算')) return;
+      const calibrated = String(rest[7] || '').startsWith('換算');
+      if (String(day) !== today || rowType !== type || !name || (!calibrated && !withOwnScale)) return;
       const percents = rest.slice(0, 6).map(Number);
       if (percents.some((value) => !Number.isFinite(value))) return;
       const pieces = Math.max(1, Number(count) || 1);
-      const entry = byName.get(name) || { sums: [0, 0, 0, 0, 0, 0], n: 0, who: new Set() };
+      // 同名稱有換算過的就只用換算過的，不跟各自尺度的混著平均
+      const key = `${calibrated ? 'c' : 'o'}\u0000${name}`;
+      const entry = byName.get(key) || { name, calibrated, sums: [0, 0, 0, 0, 0, 0], n: 0, who: new Set() };
       percents.forEach((value, index) => (entry.sums[index] += value * pieces));
       entry.n += pieces;
       entry.who.add(String(rest[8] || hero || '?'));
-      byName.set(name, entry);
+      byName.set(key, entry);
     });
-    return [...byName].map(([name, entry]) => ({ name, w: entry.sums.map((sum) => sum / entry.n / 100), n: entry.n, who: [...entry.who], good: true, cloud: true }));
+    const entries = [...byName.values()];
+    const calibratedNames = new Set(entries.filter((entry) => entry.calibrated).map((entry) => entry.name));
+    return entries
+      .filter((entry) => entry.calibrated || !calibratedNames.has(entry.name))
+      .map((entry) => ({ name: entry.name, w: entry.sums.map((sum) => sum / entry.n / 100), n: entry.n, who: [...entry.who], calibrated: entry.calibrated, good: true, cloud: true }));
   }
 
   function renderNameTestCloud(config) {
     const box = panel.querySelector('[data-role="name-test-cloud"]');
     if (!box) return;
     const saved = readJsonStorage(CLOUD_NAME_TESTS_KEY, null);
-    const six = (entry) => entry.w.reduce((sum, value) => sum + value, 0) / entry.w.length;
-    const entries = cloudNameTestEntries(config.type).sort((first, second) => six(second) - six(first));
+    // 排序照上面自己結果的排序鈕（勾屬性加總、六圍、分數、用途、高低方向）
+    const sortEntries = (list) => {
+      const ranked = rankTestedNames(config, readSettingsFromPanel(), { names: list });
+      return config.sortLowFirst ? ranked.slice().reverse() : ranked;
+    };
+    const all = cloudNameTestEntries(config.type, true);
+    const entries = sortEntries(all.filter((entry) => entry.calibrated));
+    const ownScale = sortEntries(all.filter((entry) => !entry.calibrated));
     const when = saved && saved.at && saved.day === localDayKey(Date.now()) ? new Date(saved.at).toLocaleTimeString('zh-TW', { hour12: false }) : '';
     const percent = (value) => (value * 100).toFixed(1);
-    const head = `<div class="row"><span style="flex:1;min-width:0;white-space:normal">雲端大家今天的${escapeHtml(config.type)}自測（換算成測名表尺度）${when ? `<span style="color:#888">・${when} 讀取</span>` : ''}</span><button data-action="name-test-cloud-refresh" style="flex:none" title="馬上從雲端讀一次（平常跟雲端同步一起，每 10 分鐘）">讀雲端</button></div>`;
-    if (!entries.length) {
-      box.innerHTML = head + '<div class="hint">還沒有人上傳今天這種裝備換算過的自測（要開「雲端」同步，試算表也要更新成有「換算」分頁的版本）</div>';
+    const head = `<div class="row"><span style="flex:1;min-width:0;white-space:normal">雲端大家今天的${escapeHtml(config.type)}自測（排序跟上面的排序鈕一樣）${when ? `<span style="color:#888">・${when} 讀取</span>` : ''}</span><button data-action="name-test-cloud-refresh" style="flex:none" title="馬上從雲端讀一次（平常跟雲端同步一起，每 10 分鐘）">讀雲端</button></div>`;
+    if (!entries.length && !ownScale.length) {
+      box.innerHTML = head + '<div class="hint">還沒有人上傳今天這種裝備的自測（要開「雲端」同步）</div>';
       return;
     }
-    box.innerHTML = head + `<table class="combat"><tr><th>名稱</th><th>攻</th><th>防</th><th>智</th><th>幸</th><th>重</th><th>耐</th><th>六圍</th><th>件</th><th>誰測的</th><th></th></tr>${entries
-      .slice(0, 40)
-      .map((entry) => `<tr><td>${escapeHtml(entry.name)}</td>${entry.w.map((value) => `<td>${percent(value)}</td>`).join('')}<td>${percent(six(entry))}</td><td>${entry.n}</td><td style="white-space:normal">${escapeHtml(entry.who.join('、'))}</td><td><button data-action="name-test-use" data-name="${escapeHtml(entry.name)}" title="今天${escapeHtml(config.type)}的鍛造名稱換成這個">用</button></td></tr>`)
-      .join('')}</table>`;
+    const CLOUD_ROW_LIMIT = 100;
+    const rowsHtml = (list) =>
+      list
+        .slice(0, CLOUD_ROW_LIMIT)
+        .map((entry) => `<tr><td>${escapeHtml(entry.name)}</td>${entry.w.map((value) => `<td>${percent(value)}</td>`).join('')}<td>${percent(entry.six)}</td><td>${percent(entry.score)}</td><td>${entry.n}</td><td style="white-space:normal">${escapeHtml(entry.who.join('、'))}</td><td><button data-action="name-test-use" data-name="${escapeHtml(entry.name)}" title="今天${escapeHtml(config.type)}的鍛造名稱換成這個">用</button></td></tr>`)
+        .join('') + (list.length > CLOUD_ROW_LIMIT ? `<tr><td colspan="12" style="color:#888">還有 ${list.length - CLOUD_ROW_LIMIT} 個沒列出</td></tr>` : '');
+    const header = '<tr><th>名稱</th><th>攻</th><th>防</th><th>智</th><th>幸</th><th>重</th><th>耐</th><th>六圍</th><th>分數</th><th>件</th><th>誰測的</th><th></th></tr>';
+    box.innerHTML =
+      head +
+      `<table class="combat">${header}${
+        entries.length ? `<tr><td colspan="12" style="color:#86efac">換算成測名表尺度（大家可以直接比）</td></tr>${rowsHtml(entries)}` : ''
+      }${
+        ownScale.length ? `<tr><td colspan="12" style="color:#fbbf24;white-space:normal">沒換算（測的人當天沒做標準名，% 是跟他自己做過最好的比；同一個人的名稱之間可以比，跟上面或別人的不能直接比）</td></tr>${rowsHtml(ownScale)}` : ''
+      }</table>`;
   }
 
   async function refreshCloudNameShareNow() {
