@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         愛吉吉
 // @namespace    local.auto-clicker
-// @version      7.42
+// @version      7.43
 // @description  原地狩獵，可輔助移動到目標關卡（含子區域與地形切換）；可鍛造；體力與血條低時輔助用道具補給；統計戰鬥傷害、治療、控制、擊殺
 // @match        https://myteam.swordgale.online/*
 // @grant        none
@@ -741,6 +741,13 @@
     // 雲端轉帳密語：自己的帳號都填同一組，雲端上的轉帳內容加密，拿到試算表網址的人看不到；
     // 填了就只接受解得開的要求（沒填密語的人寫的一律不理）
     transferSecret: '',
+    // 缺裝備跟自己的帳號買：換裝找不到可替換的，就透過雲端（加密）請賣方帳號掛單，這個帳號買下
+    equipBuyEnabled: false,
+    equipBuyFromId: 0,
+    equipBuyCount: 4,
+    equipBuyPrice: 100000,
+    // 這個帳號當賣方：收到自己帳號的缺裝備要求就挑最接近需求的掛上去（鎖定🔒、保留🚫的不賣）
+    equipSellEnabled: false,
     // 查拍賣場英雄：照卡片種類（不是玩家取的名字）、價格、等級、潛能評價提醒或買玩家掛賣的英雄。
     // cardBuyEnabled 是總開關（查不查），會不會花錢另外由 cardAutoBuyEnabled 決定
     cardBuyEnabled: false,
@@ -2022,6 +2029,14 @@
         <div class="row">免問的帳號 ID<input data-field="transferTrustedIds" placeholder="自己的其他帳號，逗號分隔" style="flex:1;min-width:0"></div>
         <div class="row">價格 <input data-role="transfer-hero-price" type="number" min="1" style="width:100px;flex:none"> <button data-action="transfer-hero" style="font-weight:bold">掛單並讓對方買</button></div>
         <div class="hint">價格是對方要付的錢（會轉到這個帳號）。按下去會先跳確認；對方沒待命就不掛單，掛上去 20 秒內沒被買走會輔助撤回。對方不在中繼站上就走雲端：對方要勾「接受雲端轉帳」，兩邊的狩獵、鍛造先停下來等（最多約 2.5 分鐘），完成後輔助恢復。收到雲端轉角色會跳視窗問要不要接受（要付錢），80 秒沒按就拒絕；「免問的帳號 ID」填自己的其他帳號就不用每次按</div>
+      </fieldset>
+      <fieldset class="group">
+        <legend>缺裝備跟自己的帳號買</legend>
+        <label class="row"><input data-field="equipBuyEnabled" type="checkbox" style="flex:none;width:auto"> 換裝找不到可替換的裝備時，請另一個帳號掛單，這個帳號買下</label>
+        <div class="row">賣方帳號 ID<input data-field="equipBuyFromId" type="number" min="0" style="width:90px;flex:none"> 一次<input data-field="equipBuyCount" type="number" min="1" max="8" style="width:46px;flex:none">件</div>
+        <div class="row">每件價格<input data-field="equipBuyPrice" type="number" min="1" style="width:100px;flex:none">（錢付給賣方帳號）</div>
+        <label class="row"><input data-field="equipSellEnabled" type="checkbox" style="flex:none;width:auto"> 這個帳號當賣方：接受自己帳號的缺裝備要求</label>
+        <div class="hint">兩邊都要填一樣的「雲端密語」（上面轉金幣那格），沒填不會動。買方換裝缺某個部位時，把換裝條件（類型、攻防智幸重量上下限、附魔、耐久門檻）加密傳上雲端；賣方約 30 秒內看到，從閒置的裝備挑「剛好過門檻、最接近」的掛上（例如要智慧 2000 就給最接近 2000 的，不會給 5000 的），鎖定🔒、保留🚫的不賣；買方只買暗號、賣家帳號、價格都對的那幾件，買到就讓換裝重找。價格設高一點別人才不會搶，錢只是在自己兩個帳號之間移動；錢不夠買 N 件就少要幾件。同一個角色同一個部位 15 分鐘內只要一次</div>
       </fieldset>
       <div data-role="transfer-log" class="hint"></div>
     </div>
@@ -4415,6 +4430,221 @@
     return [trade.name, trade.type].some((value) => String(value || '').trim() === expected);
   }
 
+  // ---- 缺裝備跟自己的另一個帳號買（走雲端，一定加密） ----
+  // 買方把換裝條件傳上去，賣方挑最接近門檻的幾件、用約定的價格和暗號掛單，買方只買暗號＋賣家 id＋價格都對的
+  const EQUIP_SUPPLY_EVENT = 'equipRequest';
+  const EQUIP_SUPPLY_MAX_COUNT = 8;
+  // 賣方每 30 秒看一次雲端，等它回「掛好了」最多這麼久；掛上去的單這麼久沒被買走就撤回
+  const EQUIP_SUPPLY_ANSWER_MILLISECONDS = 3 * 60000;
+  const EQUIP_SUPPLY_LISTED_MILLISECONDS = 5 * 60000;
+  const EQUIP_SUPPLY_BUY_MILLISECONDS = 90000;
+  const EQUIP_SUPPLY_COOLDOWN_MILLISECONDS = 15 * 60000;
+  const equipSupply = { busy: false, lastAt: new Map() };
+
+  // 跟換裝挑裝備的條件一樣：個別設定的部位條件優先，沒設才用共用的「用條件挑」或勾選清單
+  function equipSupplySpec(settings, { heroId, part, heldType, worn }) {
+    const plan = heroId ? equipHeroPlan(settings, heroId) : null;
+    const partPlan = plan ? plan.parts[part.id] : null;
+    const spec = {
+      types: plan ? equipPartTypes(plan, part, heldType) : [worn ? worn.type : heldType].filter(Boolean),
+      limits: {},
+      names: [],
+      enchant: null,
+      minDur: 0,
+      avoid: avoidedEnchantNames(settings).slice(0, 20),
+    };
+    if (partPlan) {
+      spec.limits = partStatLimits(partPlan);
+      spec.names = partPlan.names.slice();
+      if (partPlan.needEnchant) spec.enchant = { rules: String(partPlan.enchants || ''), all: false };
+    }
+    if (!partPlan || (!partPlan.names.length && !partHasStatRule(partPlan) && !partPlan.needEnchant)) {
+      if (settings.equipRuleEnabled) {
+        const key = (name) => equipRuleKey(part.id, name);
+        spec.limits = Object.fromEntries(EQUIP_RULE_STATS.map(([name, stat]) => [stat, { min: Number(settings[key(`Min${name}`)]) || 0, max: Number(settings[key(`Max${name}`)]) || 0 }]));
+        const rules = String(settings[key('Enchants')] || '').trim();
+        if (rules) spec.enchant = { rules, all: settings[key('EnchantMode')] === 'all' };
+      } else spec.names = equipAllowedNames(settings);
+      if (!partPlan && settings.equipApiSameName && worn) spec.names = [worn.name];
+    }
+    spec.names = spec.names.slice(0, 30);
+    spec.minDur = equipmentMinDurability(settings, heroId, { type: spec.types[0] || '', name: '' });
+    return spec;
+  }
+
+  function matchesEquipSpec(spec, equipment) {
+    if (!Array.isArray(spec.types) || !spec.types.includes(equipment.type)) return false;
+    if (statRangeShortfall(spec.limits || {}, equipment)) return false;
+    if ((spec.names || []).length && !isAllowedEquipment(spec.names, equipment)) return false;
+    if ((Number(equipment.dur) || 0) < (Number(spec.minDur) || 0)) return false;
+    const enchantments = equipment.enchantments || {};
+    if ((spec.avoid || []).some((name) => name in enchantments)) return false;
+    if (!spec.enchant) return true;
+    const rules = parseEnchantRules(spec.enchant.rules);
+    if (!rules.length) return Object.keys(enchantments).length > 0;
+    const hit = (rule) => {
+      if (!(rule.name in enchantments)) return false;
+      if (rule.min === null) return true;
+      const value = Number(enchantments[rule.name]) || 0;
+      return rule.strict ? value > rule.min : value >= rule.min;
+    };
+    return spec.enchant.all ? rules.every(hit) : rules.some(hit);
+  }
+
+  // 超過門檻多少（照門檻比例加總），越小越接近；沒有數值門檻就給攻防智幸合計最低的，好的留著
+  function equipSupplyDistance(spec, equipment) {
+    const limits = spec.limits || {};
+    const required = ['atk', 'def', 'int', 'lck'].filter((stat) => (Number((limits[stat] || {}).min) || 0) > 0);
+    if (!required.length) return ['atk', 'def', 'int', 'lck'].reduce((sum, stat) => sum + (Number(equipment[stat]) || 0), 0);
+    return required.reduce((sum, stat) => sum + ((Number(equipment[stat]) || 0) - limits[stat].min) / limits[stat].min, 0);
+  }
+
+  function pickSupplyEquipments(spec, equipments, count) {
+    const locked = lockedEquipmentIds();
+    const kept = noAutoEquipIds();
+    return equipments
+      .filter((equipment) => equipment.equipped === null && equipment.state === 0 && !locked.has(Number(equipment.id)) && !kept.has(Number(equipment.id)) && matchesEquipSpec(spec, equipment))
+      .sort((first, second) => equipSupplyDistance(spec, first) - equipSupplyDistance(spec, second) || (Number(second.dur) || 0) - (Number(first.dur) || 0))
+      .slice(0, count);
+  }
+
+  // 賣方：挑最接近的幾件，用約定的價格和暗號掛單，再回報掛了幾件
+  async function supplyEquipmentRequest(settings, request) {
+    let spec;
+    try {
+      spec = JSON.parse(request.mine);
+    } catch {
+      return;
+    }
+    if (!spec || !Array.isArray(spec.types)) return;
+    const count = Math.max(1, Math.min(EQUIP_SUPPLY_MAX_COUNT, Number(spec.count) || 1));
+    const price = Math.floor(Number(request.amount) || 0);
+    if (price < 1) return;
+    await refreshEquipments();
+    const picks = pickSupplyEquipments(spec, state.equipments, count);
+    if (!picks.length) {
+      transferLog(`缺裝備：帳號 ${request.from} 要 ${spec.types.join('／')}，閒置裝備裡沒有符合的（鎖定、保留的不算）`);
+      await postTransferEvent(settings, { ...request, amount: 0, mine: '' }, 'equipNone').catch(() => {});
+      return;
+    }
+    let listed = 0;
+    for (const equipment of picks) {
+      try {
+        await requestGameApi(`${EQUIPMENTS_API}/${equipment.id}/sell`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ price, message: request.token }),
+        });
+        listed += 1;
+      } catch (error) {
+        transferLog(`缺裝備：「${equipment.name}」掛單失敗（${error.message}）`);
+      }
+      await wait(randomGap(800, 1600));
+    }
+    state.equipmentsAt = 0;
+    refreshGameView([['equipments'], ['market']]);
+    await postTransferEvent(settings, { ...request, amount: listed, mine: '' }, listed ? 'equipListed' : 'equipNone').catch(() => {});
+    transferLog(`缺裝備：幫帳號 ${request.from} 掛了 ${listed} 件 ${spec.types.join('／')}（每件 $${price.toLocaleString()}）：${picks.map((equipment) => equipment.name).join('、')}`);
+    if (listed) backgroundTimer.setTimeout(() => cancelLeftoverEquipments(request.token), EQUIP_SUPPLY_LISTED_MILLISECONDS);
+  }
+
+  async function cancelLeftoverEquipments(token) {
+    try {
+      const trades = ((await requestGameApi('/api/trades?type=equipments&own=true')).equipments || []).filter((trade) => trade.message === token);
+      for (const trade of trades) await requestGameApi(`/api/trades/${trade.id}/cancel?own=true`, { method: 'POST' });
+      if (trades.length) {
+        transferLog(`缺裝備：${trades.length} 件沒被買走，已撤回掛單`);
+        refreshGameView([['equipments'], ['market']]);
+      }
+    } catch (error) {
+      transferLog(`缺裝備：撤回掛單失敗（${error.message}），請到市場自己撤回`);
+    }
+  }
+
+  function equipSupplyLog(message) {
+    logItemUse(`［缺裝備購買］${message}`);
+    transferLog(`缺裝備：${message}`);
+  }
+
+  // 買方：不等它（換裝流程照常走，暫停、去別關都照設定），買到就讓換裝重找
+  function requestEquipmentSupply(settings, need) {
+    if (!settings.equipBuyEnabled || equipSupply.busy || !need || !need.part) return;
+    const key = `${need.heroId}|${need.part.id}`;
+    if (Date.now() - (equipSupply.lastAt.get(key) || 0) < EQUIP_SUPPLY_COOLDOWN_MILLISECONDS) return;
+    equipSupply.lastAt.set(key, Date.now());
+    equipSupply.busy = true;
+    runEquipmentSupply(settings, need)
+      .catch((error) => equipSupplyLog(error.message))
+      .finally(() => {
+        equipSupply.busy = false;
+      });
+  }
+
+  async function runEquipmentSupply(settings, need) {
+    const sellerId = Math.floor(Number(settings.equipBuyFromId) || 0);
+    if (!sellerId) throw new Error('沒填賣方帳號 ID');
+    if (!settings.transferSecret) throw new Error('沒填雲端密語，不送（要加密才能確定是自己的帳號）');
+    cloudUrlOf(settings);
+    const price = Math.max(1, Math.floor(Number(settings.equipBuyPrice) || 0));
+    const profile = await requestGameApi(PROFILE_API);
+    const myId = Number(profile.id);
+    if (myId === sellerId) throw new Error('賣方帳號 ID 填的是這個帳號自己');
+    const count = Math.min(EQUIP_SUPPLY_MAX_COUNT, Math.max(1, Math.floor(Number(settings.equipBuyCount) || 4)), Math.floor((Number(profile.money) || 0) / price));
+    if (count < 1) throw new Error(`錢不夠（一件 $${price.toLocaleString()}，只有 $${Number(profile.money).toLocaleString()}）`);
+    const spec = { ...equipSupplySpec(settings, need), count };
+    if (!spec.types.length) throw new Error('不知道要哪一類裝備');
+    const token = strongTransferToken();
+    const request = { id: `eq-${myId}-${Date.now()}`, from: myId, to: sellerId, amount: price, mine: JSON.stringify(spec), token };
+    await postTransferEvent(settings, request, EQUIP_SUPPLY_EVENT);
+    const hero = state.heroStats.get(need.heroId);
+    equipSupplyLog(`${hero ? hero.name : need.heroId} 缺${spec.types.join('／')}，已請帳號 ${sellerId} 掛 ${count} 件（每件 $${price.toLocaleString()}），等對方回覆`);
+    const answer = await waitCloudEvent(settings, request.id, ['equipListed', 'equipNone'], EQUIP_SUPPLY_ANSWER_MILLISECONDS);
+    if (!answer) throw new Error(`帳號 ${sellerId} 沒回應（有開分頁、勾「當賣方」、密語一樣嗎？）`);
+    if (answer.event === 'equipNone') throw new Error(`帳號 ${sellerId} 沒有符合的閒置裝備`);
+    const bought = await buySuppliedEquipments({ token, sellerId, price, count, spec });
+    state.equipmentsAt = 0;
+    await refreshEquipments().catch(() => {});
+    if (need.worn) state.equipApiSkipped.delete(need.worn.id);
+    state.equipApiSkipped.delete(fillKey(need.heroId, need.part));
+    refreshGameView([['profile'], ['market'], ['equipments']]);
+    if (!bought.length) throw new Error('對方說掛好了，但市場上找不到（可能被別人買走或還沒更新）');
+    equipSupplyLog(`買到 ${bought.length} 件：${bought.join('、')}，換裝會重找`);
+    showToast(`缺裝備：從帳號 ${sellerId} 買到 ${bought.length} 件`);
+  }
+
+  // 只買這三樣都對的：暗號（只有兩邊知道）、賣家 id（遊戲伺服器給的，別人改不了）、約定的價格；
+  // 掛單帶了裝備欄位就再照條件核一次
+  async function buySuppliedEquipments({ token, sellerId, price, count, spec }) {
+    const deadline = Date.now() + EQUIP_SUPPLY_BUY_MILLISECONDS;
+    const done = new Set();
+    const bought = [];
+    while (Date.now() < deadline && bought.length < count) {
+      const trades = (await requestGameApi('/api/trades?type=equipments')).equipments || [];
+      const mine = trades.filter(
+        (trade) =>
+          trade.message === token &&
+          Number(trade.sellerId) === sellerId &&
+          Number(trade.price) === price &&
+          !done.has(trade.id) &&
+          (!trade.type || matchesEquipSpec(spec, trade))
+      );
+      for (const trade of mine.slice(0, count - bought.length)) {
+        done.add(trade.id);
+        try {
+          await requestGameApi(`/api/trades/${trade.id}/buy`, { method: 'POST' });
+          bought.push(trade.name || `#${trade.id}`);
+        } catch (error) {
+          equipSupplyLog(`買「${trade.name || trade.id}」失敗（${error.message}）`);
+          if (/錢|money/i.test(error.message)) return bought;
+        }
+        await wait(randomGap(600, 1400));
+      }
+      if (bought.length >= count) break;
+      await wait(randomGap(2500, 4000));
+    }
+    return bought;
+  }
+
   // 收錢的一方：照對方的要求把 1 個材料掛成約定的價格（付錢的一方已經在待命）
   async function listForMoneyTransfer(command) {
     const settings = readSettingsFromPanel();
@@ -4468,7 +4698,7 @@
   const TRANSFER_CLOUD_HERO_WAIT_MILLISECONDS = 150000;
   const TRANSFER_CLOUD_HERO_ACCEPT_MILLISECONDS = 120000;
   const TRANSFER_CLOUD_ANSWER_POLL_MILLISECONDS = 5000;
-  const TRANSFER_REQUEST_EVENTS = ['request', 'heroRequest'];
+  const TRANSFER_REQUEST_EVENTS = ['request', 'heroRequest', 'equipRequest'];
   // 同一個帳號開好幾個分頁時，處理過的要求記在共用的地方，不會重複掛單
   const TRANSFER_HANDLED_KEY = 'aijijiTransferHandled';
 
@@ -5152,7 +5382,7 @@
   }
 
   async function checkCloudTransfers(settings) {
-    if (tabShutDown || !settings.transferCloudEnabled || transferCloud.busy) return;
+    if (tabShutDown || !(settings.transferCloudEnabled || settings.equipSellEnabled) || transferCloud.busy) return;
     if (Date.now() - transferCloud.checkedAt < TRANSFER_CLOUD_POLL_MILLISECONDS) return;
     transferCloud.checkedAt = Date.now();
     transferCloud.busy = true;
@@ -5179,6 +5409,12 @@
       for (const request of requests) {
         handled.add(request.id);
         writeJsonStorage(TRANSFER_HANDLED_KEY, [...handled].slice(-200));
+        if (request.event === 'equipRequest') {
+          // 只收加密的（readableTransferRows 有密語時只留解得開的），沒密語就不理
+          if (settings.equipSellEnabled && settings.transferSecret) await supplyEquipmentRequest(settings, request).catch((error) => transferLog(`缺裝備：掛單失敗（${error.message}）`));
+          continue;
+        }
+        if (!settings.transferCloudEnabled) continue;
         if (request.event === 'heroRequest') {
           await armForCloudHero(settings, request);
           continue;
@@ -7786,6 +8022,7 @@
       const detail = explainNoReplacement(settings, worn);
       equipSkipReasons.set(worn.id, `沒有可替換的閒置裝備（${detail}）`);
       logItemUse(`${who} ✗ 沒有可替換的閒置裝備：${detail}`);
+      requestEquipmentSupply(settings, { heroId, part: equipPartOf(worn.type), heldType: worn.type, worn });
       const reason = `${hero ? hero.name : heroId} 的${worn.type}耐久 ${worn.dur}，沒有可替換的閒置裝備`;
       if (settings.equipEmptyLeaveParty && inPartyNow()) await leaveParty(reason);
       // 改去設定的關卡（通常是比較好打、不太耗耐久的地方），自動移動會接手走過去
@@ -7960,6 +8197,8 @@
     if (!replacement) {
       setStatus(`${who}：空著但沒有可穿的閒置裝備，5 分鐘後再找`);
       logItemUse(`${who} ✗ 空著但沒有可穿的閒置裝備`);
+      const heldNow = state.equipments.find((equipment) => equipment.equipped === heroId && part.types.includes(equipment.type));
+      requestEquipmentSupply(settings, { heroId, part, heldType: heldNow ? heldNow.type : null, worn: null });
       finish();
       return;
     }
