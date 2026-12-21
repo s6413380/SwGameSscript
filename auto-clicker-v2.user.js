@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         愛吉吉
 // @namespace    local.auto-clicker
-// @version      7.45
+// @version      7.46
 // @description  原地狩獵，可輔助移動到目標關卡（含子區域與地形切換）；可鍛造；體力與血條低時輔助用道具補給；統計戰鬥傷害、治療、控制、擊殺
 // @match        https://myteam.swordgale.online/*
 // @grant        none
@@ -759,6 +759,8 @@
     equipBuyPrice: 100000,
     // 這個帳號當賣方：收到自己帳號的缺裝備要求就挑最接近需求的掛上去（鎖定🔒、保留🚫的不賣）
     equipSellEnabled: false,
+    // 賣方掛單的留言：用頓號、逗號分隔好幾句，每件隨機挑一句；空白＝用內建的幾句普通留言
+    equipSellMessages: '',
     // 查拍賣場英雄：照卡片種類（不是玩家取的名字）、價格、等級、潛能評價提醒或買玩家掛賣的英雄。
     // cardBuyEnabled 是總開關（查不查），會不會花錢另外由 cardAutoBuyEnabled 決定
     cardBuyEnabled: false,
@@ -2047,7 +2049,8 @@
         <div class="row">賣方帳號 ID<input data-field="equipBuyFromId" type="number" min="0" style="width:90px;flex:none"> 一次<input data-field="equipBuyCount" type="number" min="1" max="8" style="width:46px;flex:none">件</div>
         <div class="row">每件價格<input data-field="equipBuyPrice" type="number" min="1" style="width:100px;flex:none">（錢付給賣方帳號）</div>
         <label class="row"><input data-field="equipSellEnabled" type="checkbox" style="flex:none;width:auto"> 這個帳號當賣方：接受自己帳號的缺裝備要求</label>
-        <div class="hint">兩邊都要填一樣的「雲端密語」（上面轉金幣那格），沒填不會動。買方換裝缺某個部位時，把換裝條件（類型、攻防智幸重量上下限、附魔、耐久門檻）加密傳上雲端；賣方約 30 秒內看到，從閒置的裝備挑「剛好過門檻、最接近」的掛上（例如要智慧 2000 就給最接近 2000 的，不會給 5000 的），鎖定🔒、保留🚫的不賣；買方只買暗號、賣家帳號、價格都對的那幾件，買到就讓換裝重找。價格設高一點別人才不會搶，錢只是在自己兩個帳號之間移動；錢不夠買 N 件就少要幾件。同一個角色同一個部位 15 分鐘內只要一次</div>
+        <div class="row">掛單留言<input data-field="equipSellMessages" placeholder="便宜賣、用不到了、出清（空白用內建的）" style="flex:1;min-width:0"></div>
+        <div class="hint">兩邊都要填一樣的「雲端密語」（上面轉金幣那格），沒填不會動。買方換裝缺某個部位時，把換裝條件（類型、攻防智幸重量上下限、附魔、耐久門檻）加密傳上雲端；賣方約 30 秒內看到，從閒置的裝備挑「剛好過門檻、最接近」的掛上（例如要智慧 2000 就給最接近 2000 的，不會給 5000 的），鎖定🔒、保留🚫的不賣；掛單留言是普通的話（每件隨機挑一句），不放暗號；賣方掛好後把那幾筆掛單的編號加密傳回，買方只買編號、賣家帳號、價格都對的那幾件，買到就讓換裝重找。價格設高一點別人才不會搶，錢只是在自己兩個帳號之間移動；錢不夠買 N 件就少要幾件。同一個角色同一個部位 15 分鐘內只要一次</div>
       </fieldset>
       <div data-role="transfer-log" class="hint"></div>
     </div>
@@ -4522,6 +4525,21 @@
   }
 
   // 賣方：挑最接近的幾件，用約定的價格和暗號掛單，再回報掛了幾件
+  const EQUIP_SELL_DEFAULT_MESSAGES = ['', '便宜賣', '用不到了', '出清', '自用多出來的', '需要的拿去', '整理背包'];
+
+  function equipSellMessage(settings) {
+    const own = String(settings.equipSellMessages || '')
+      .split(/[、,，\n]/)
+      .map((text) => text.trim())
+      .filter(Boolean);
+    const choices = own.length ? own : EQUIP_SELL_DEFAULT_MESSAGES;
+    return choices[Math.floor(Math.random() * choices.length)].slice(0, 50);
+  }
+
+  async function ownEquipmentTrades() {
+    return (await requestGameApi('/api/trades?type=equipments&own=true')).equipments || [];
+  }
+
   async function supplyEquipmentRequest(settings, request) {
     let spec;
     try {
@@ -4540,13 +4558,14 @@
       await postTransferEvent(settings, { ...request, amount: 0, mine: '' }, 'equipNone').catch(() => {});
       return;
     }
+    const before = new Set((await ownEquipmentTrades()).map((trade) => trade.id));
     let listed = 0;
     for (const equipment of picks) {
       try {
         await requestGameApi(`${EQUIPMENTS_API}/${equipment.id}/sell`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ price, message: request.token }),
+          body: JSON.stringify({ price, message: equipSellMessage(settings) }),
         });
         listed += 1;
       } catch (error) {
@@ -4556,14 +4575,22 @@
     }
     state.equipmentsAt = 0;
     refreshGameView([['equipments'], ['market']]);
-    await postTransferEvent(settings, { ...request, amount: listed, mine: '' }, listed ? 'equipListed' : 'equipNone').catch(() => {});
+    // 掛單清單偶爾還沒更新，多讀幾次直到看到全部新掛的
+    let tradeIds = [];
+    for (let attempt = 0; listed && attempt < 4; attempt++) {
+      tradeIds = (await ownEquipmentTrades()).filter((trade) => !before.has(trade.id) && Number(trade.price) === price).map((trade) => trade.id);
+      if (tradeIds.length >= listed) break;
+      await wait(1500);
+    }
+    await postTransferEvent(settings, { ...request, amount: tradeIds.length, mine: JSON.stringify(tradeIds) }, tradeIds.length ? 'equipListed' : 'equipNone').catch(() => {});
     transferLog(`缺裝備：幫帳號 ${request.from} 掛了 ${listed} 件 ${spec.types.join('／')}（每件 $${price.toLocaleString()}）：${picks.map((equipment) => equipment.name).join('、')}`);
-    if (listed) backgroundTimer.setTimeout(() => cancelLeftoverEquipments(request.token), EQUIP_SUPPLY_LISTED_MILLISECONDS);
+    if (listed) backgroundTimer.setTimeout(() => cancelLeftoverEquipments(tradeIds), EQUIP_SUPPLY_LISTED_MILLISECONDS);
   }
 
-  async function cancelLeftoverEquipments(token) {
+  async function cancelLeftoverEquipments(tradeIds) {
     try {
-      const trades = ((await requestGameApi('/api/trades?type=equipments&own=true')).equipments || []).filter((trade) => trade.message === token);
+      const ids = new Set(tradeIds);
+      const trades = (await ownEquipmentTrades()).filter((trade) => ids.has(trade.id));
       for (const trade of trades) await requestGameApi(`/api/trades/${trade.id}/cancel?own=true`, { method: 'POST' });
       if (trades.length) {
         transferLog(`缺裝備：${trades.length} 件沒被買走，已撤回掛單`);
@@ -4614,7 +4641,14 @@
     const answer = await waitCloudEvent(settings, request.id, ['equipListed', 'equipNone'], EQUIP_SUPPLY_ANSWER_MILLISECONDS);
     if (!answer) throw new Error(`帳號 ${sellerId} 沒回應（有開分頁、勾「當賣方」、密語一樣嗎？）`);
     if (answer.event === 'equipNone') throw new Error(`帳號 ${sellerId} 沒有符合的閒置裝備`);
-    const bought = await buySuppliedEquipments({ token, sellerId, price, count, spec });
+    let tradeIds = [];
+    try {
+      tradeIds = JSON.parse(answer.note);
+    } catch {
+      tradeIds = [];
+    }
+    if (!Array.isArray(tradeIds) || !tradeIds.length) throw new Error(`帳號 ${sellerId} 說掛好了，但沒傳掛單編號（對方插件要更新到 7.46 以上）`);
+    const bought = await buySuppliedEquipments({ tradeIds, sellerId, price, count, spec });
     state.equipmentsAt = 0;
     await refreshEquipments().catch(() => {});
     if (need.worn) state.equipApiSkipped.delete(need.worn.id);
@@ -4625,9 +4659,10 @@
     showToast(`缺裝備：從帳號 ${sellerId} 買到 ${bought.length} 件`);
   }
 
-  // 只買這三樣都對的：暗號（只有兩邊知道）、賣家 id（遊戲伺服器給的，別人改不了）、約定的價格；
+  // 只買這三樣都對的：賣方加密傳回的掛單編號、賣家 id（遊戲伺服器給的，別人改不了）、約定的價格；
   // 掛單帶了裝備欄位就再照條件核一次
-  async function buySuppliedEquipments({ token, sellerId, price, count, spec }) {
+  async function buySuppliedEquipments({ tradeIds, sellerId, price, count, spec }) {
+    const wanted = new Set(tradeIds);
     const deadline = Date.now() + EQUIP_SUPPLY_BUY_MILLISECONDS;
     const done = new Set();
     const bought = [];
@@ -4635,7 +4670,7 @@
       const trades = (await requestGameApi('/api/trades?type=equipments')).equipments || [];
       const mine = trades.filter(
         (trade) =>
-          trade.message === token &&
+          wanted.has(trade.id) &&
           Number(trade.sellerId) === sellerId &&
           Number(trade.price) === price &&
           !done.has(trade.id) &&
