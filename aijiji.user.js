@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         愛吉吉
 // @namespace    local.auto-clicker
-// @version      7.44
+// @version      7.45
 // @description  原地狩獵，可輔助移動到目標關卡（含子區域與地形切換）；可鍛造；體力與血條低時輔助用道具補給；統計戰鬥傷害、治療、控制、擊殺
 // @match        https://myteam.swordgale.online/*
 // @grant        none
@@ -80,11 +80,13 @@
   }
   // 統計類（收入、抽卡、測名表、打怪、耐久、挖礦、市場、雲端同步紀錄）每個幾十到幾百 KB，加起來又把 localStorage 擠滿，也搬過去
   const STATS_BIG_STORAGE_KEYS = ['aijijiCloud', 'aijijiIncome', 'aijijiDraws', 'aijijiNameWeights', 'aijijiHuntStats', 'aijijiDurTrack', 'aijijiDurStats', 'aijijiMining', 'aijijiMarketSales'];
-  const BIG_STORAGE_KEYS = new Set(['aijijiThemeImage', 'aijijiCloudEquipments', 'aijijiCloudScratch', 'aijijiCloudDraws', 'aijijiScratch', 'aijijiForgedEquipments', 'aijijiForgeMaterials', ...STATS_BIG_STORAGE_KEYS]);
+  // 鍛造工具（另一個腳本）放在 localStorage 的舊配方紀錄，搬過來的放這裡（只加不改）
+  const FOREIGN_FORGE_ARCHIVE_KEY = 'aijijiForeignForgeArchive';
+  const BIG_STORAGE_KEYS = new Set(['aijijiThemeImage', 'aijijiCloudEquipments', 'aijijiCloudScratch', 'aijijiCloudDraws', 'aijijiScratch', 'aijijiForgedEquipments', 'aijijiForgeMaterials', FOREIGN_FORGE_ARCHIVE_KEY, ...STATS_BIG_STORAGE_KEYS]);
   // 這些是累加的：資料庫開好之前讀到的是空的，那時寫的是「空的＋一筆」，資料庫裡已經有就以資料庫的為準（頂多少記那一筆）
   const KEEP_STORED_BIG_STORAGE_KEYS = new Set(STATS_BIG_STORAGE_KEYS);
   // 自己的鍛造紀錄沒辦法重抓：資料庫開好之前讀到的是空的，這段時間寫進來的只有新的幾件，開好時要跟資料庫裡的合併（同一件以新的為準）
-  const MERGED_BIG_STORAGE_KEYS = new Set(['aijijiForgedEquipments', 'aijijiForgeMaterials']);
+  const MERGED_BIG_STORAGE_KEYS = new Set(['aijijiForgedEquipments', 'aijijiForgeMaterials', FOREIGN_FORGE_ARCHIVE_KEY]);
   // 成長紀錄一隻角色好幾筆（含雲端分享進來的別人的角色），上萬筆加起來把 localStorage 擠滿：整組前綴都搬過去
   const GROWTH_STORAGE_PREFIX = 'aijijiGrowth:';
   const bigStorage = {
@@ -243,7 +245,7 @@
   // 只讀不改的大紀錄：內容沒變就沿用上次解析好的（每次 JSON.parse 鍛造材料要 30ms 以上）
   const storageSnapshots = new Map();
   // 寫的地方都是讀一份、改完存、就丟掉，所以存的那個物件可以直接當只讀快照
-  const SNAPSHOT_ON_WRITE_KEYS = new Set(['aijijiForgeMaterials', 'aijijiForgedEquipments', 'aijijiCloudEquipments']);
+  const SNAPSHOT_ON_WRITE_KEYS = new Set(['aijijiForgeMaterials', 'aijijiForgedEquipments', 'aijijiCloudEquipments', FOREIGN_FORGE_ARCHIVE_KEY]);
   // 別的腳本（鍛造工具）的紀錄在 localStorage，每次 getItem 都複製好幾 MB；它改得不頻繁，幾秒內沿用
   const FOREIGN_RAW_KEYS = new Set(['sgoBase.forgeMaterials', 'sgoEquipToolsForgeLog']);
   const FOREIGN_RAW_MILLISECONDS = 3000;
@@ -2156,6 +2158,8 @@
       <div class="row" style="margin-top:8px"><b style="flex:1">效能檢查（找卡頓）</b>
         <button data-action="perf-refresh">更新</button><button data-action="perf-copy">複製</button><button data-action="perf-reset">歸零</button></div>
       <div class="hint">插件每段程式佔用畫面多久；平常玩一兩分鐘、覺得卡的時候按「更新」，再按「複製」貼給開發者</div>
+      <div class="row"><button data-action="trim-foreign-forge">整理鍛造工具的舊紀錄</button></div>
+      <div class="hint">localStorage 快滿（5 MB 左右）時用：鍛造工具存的配方紀錄（sgoBase.forgeMaterials）只留最新 2000 筆，較舊的搬到愛吉吉的資料庫（不佔 localStorage），材料統計照樣用得到全部。鍛造工具自己的畫面之後只看得到最新的 2000 筆。按了會先問</div>
       <pre data-role="perf-log" style="margin:0;max-height:260px;overflow:auto;font:11px monospace;white-space:pre-wrap"></pre>
       <div class="row" style="margin-top:8px"><b style="flex:1">網頁黑掉紀錄</b>
         <button data-action="crash-log-copy">複製</button><button data-action="crash-log-clear">清除</button></div>
@@ -16309,6 +16313,8 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
         () => setStatus('已複製效能檢查'),
         () => setStatus('複製失敗，請直接選取文字複製')
       );
+    } else if (action === 'trim-foreign-forge') {
+      trimForeignForgeMaterials().catch((error) => setStatus(`整理失敗，沒有刪任何東西（${error.message}）`));
     } else if (action === 'perf-reset') {
       Object.assign(perfProbe, { since: Date.now(), stats: new Map(), slow: [], ownTotal: 0, longTasks: { count: 0, total: 0, max: 0, recent: [] } });
       renderPerfLog();
@@ -20396,10 +20402,68 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
 
   // 三個來源都沒變就用上次整理好的（呼叫的地方都只讀）
   function readForgeMaterialsUntimed() {
-    const raws = [OWN_FORGE_MATERIALS_KEY, 'sgoBase.forgeMaterials', 'sgoEquipToolsForgeLog'].map(rawStorage);
+    const raws = [OWN_FORGE_MATERIALS_KEY, 'sgoBase.forgeMaterials', FOREIGN_FORGE_ARCHIVE_KEY, 'sgoEquipToolsForgeLog'].map(rawStorage);
     if (forgeMaterialsCache.map && raws.every((raw, index) => raw === forgeMaterialsCache.raws[index])) return forgeMaterialsCache.map;
     Object.assign(forgeMaterialsCache, { raws, map: buildForgeMaterials() });
     return forgeMaterialsCache.map;
+  }
+
+  const FOREIGN_FORGE_KEEP = 2000;
+
+  // 先確定寫進資料庫了，才動鍛造工具的紀錄；寫失敗就整個不做
+  function putArchiveConfirmed(raw) {
+    return new Promise((resolve, reject) => {
+      const transaction = bigStorage.db.transaction('kv', 'readwrite');
+      transaction.objectStore('kv').put(raw, FOREIGN_FORGE_ARCHIVE_KEY);
+      transaction.oncomplete = resolve;
+      transaction.onerror = () => reject(transaction.error || new Error('資料庫寫入失敗'));
+      transaction.onabort = () => reject(transaction.error || new Error('資料庫寫入中斷'));
+    });
+  }
+
+  async function trimForeignForgeMaterials() {
+    const key = 'sgoBase.forgeMaterials';
+    const raw = localStorage.getItem(key);
+    if (!raw) {
+      setStatus('沒有鍛造工具的配方紀錄（sgoBase.forgeMaterials），不用整理');
+      return;
+    }
+    const saved = JSON.parse(raw);
+    if (!saved || typeof saved !== 'object' || Array.isArray(saved)) throw new Error('格式看不懂');
+    // 裝備 id 越大越新
+    const ids = Object.keys(saved).sort((first, second) => (Number(second) || 0) - (Number(first) || 0));
+    if (ids.length <= FOREIGN_FORGE_KEEP) {
+      setStatus(`鍛造工具的配方紀錄只有 ${ids.length} 筆（${Math.round(raw.length / 1024)} KB），不用整理`);
+      return;
+    }
+    if (bigStorage.ready) await bigStorage.ready;
+    if (!bigStorage.db) throw new Error('這個瀏覽器的資料庫打不開，舊紀錄沒地方放');
+    const moving = ids.slice(FOREIGN_FORGE_KEEP);
+    if (
+      !confirm(
+        `鍛造工具存了 ${ids.length} 筆配方（${Math.round(raw.length / 1024)} KB，在 localStorage）。\n\n把較舊的 ${moving.length} 筆搬到愛吉吉的資料庫（不佔 localStorage），localStorage 只留最新 ${FOREIGN_FORGE_KEEP} 筆。\n愛吉吉的材料統計照樣用得到全部；鍛造工具自己的畫面之後只看得到最新的 ${FOREIGN_FORGE_KEEP} 筆。\n\n要整理嗎？`
+      )
+    ) {
+      setStatus('已取消，沒有改任何東西');
+      return;
+    }
+    const archive = { ...storageSnapshot(FOREIGN_FORGE_ARCHIVE_KEY, {}) };
+    moving.forEach((id) => {
+      if (!archive[id]) archive[id] = saved[id];
+    });
+    const archiveRaw = JSON.stringify(archive);
+    await putArchiveConfirmed(archiveRaw);
+    bigStorage.values.set(FOREIGN_FORGE_ARCHIVE_KEY, archiveRaw);
+    storageSnapshots.set(FOREIGN_FORGE_ARCHIVE_KEY, { raw: archiveRaw, value: archive });
+    if (bigStorage.channel) bigStorage.channel.postMessage({ key: FOREIGN_FORGE_ARCHIVE_KEY });
+    // 整理的這段時間鍛造工具可能又存了新的：以現在的為準，只拿掉搬走的那些
+    const latest = JSON.parse(localStorage.getItem(key) || '{}');
+    moving.forEach((id) => delete latest[id]);
+    const keptRaw = JSON.stringify(latest);
+    localStorage.setItem(key, keptRaw);
+    foreignRawCache.delete(key);
+    setStatus(`已整理：鍛造工具的紀錄 ${Math.round(raw.length / 1024)} KB → ${Math.round(keptRaw.length / 1024)} KB，${moving.length} 筆舊的搬到愛吉吉的資料庫。重新整理網頁後鍛造工具才會讀到新的（沒重整的話它可能又把舊的整份存回去）`);
+    renderPerfLog();
   }
 
   // 一個來源整理成 [[id, 材料]]，加上「刪掉的」清單；來源內容沒變就沿用（自己每開一爐只有自己那份會變）
@@ -20429,7 +20493,7 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
 
   function buildForgeMaterials() {
     const byEquipment = new Map();
-    const sources = [OWN_FORGE_MATERIALS_KEY, 'sgoBase.forgeMaterials', 'sgoEquipToolsForgeLog'].map(forgeMaterialSource);
+    const sources = [OWN_FORGE_MATERIALS_KEY, 'sgoBase.forgeMaterials', FOREIGN_FORGE_ARCHIVE_KEY, 'sgoEquipToolsForgeLog'].map(forgeMaterialSource);
     const dropped = sources[0].dropped;
     sources.forEach(({ entries }) => {
       entries.forEach(([id, materials]) => {
@@ -20470,7 +20534,7 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
   }
 
   // 鍛造紀錄每次重新解析很花時間（雲端下載的紀錄可能上萬件）；存的內容沒變就沿用，generation 變了代表紀錄換了
-  const FORGED_RECORD_KEYS = [CLOUD_EQUIPMENTS_KEY, FORGED_EQUIPMENTS_KEY, OWN_FORGE_MATERIALS_KEY, 'sgoBase.forgeMaterials', 'sgoEquipToolsForgeLog'];
+  const FORGED_RECORD_KEYS = [CLOUD_EQUIPMENTS_KEY, FORGED_EQUIPMENTS_KEY, OWN_FORGE_MATERIALS_KEY, 'sgoBase.forgeMaterials', FOREIGN_FORGE_ARCHIVE_KEY, 'sgoEquipToolsForgeLog'];
   const forgedRecordsCache = { raws: [], records: null, generation: 0 };
 
   // 同一件裝備自己有紀錄就用自己的
