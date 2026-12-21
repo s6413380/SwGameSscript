@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         愛吉吉
 // @namespace    local.auto-clicker
-// @version      7.40
+// @version      7.41
 // @description  原地狩獵，可輔助移動到目標關卡（含子區域與地形切換）；可鍛造；體力與血條低時輔助用道具補給；統計戰鬥傷害、治療、控制、擊殺
 // @match        https://myteam.swordgale.online/*
 // @grant        none
@@ -15829,7 +15829,7 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
       saveNameTest({ ...readNameTestForm(), type: event.target.dataset.type, recipe: event.target.dataset.recipe });
       renderNameTest();
     } else if (action === 'name-test-use') {
-      useTestedName(event.target.dataset.name);
+      useTestedName(event.target.dataset.name, event.target.dataset.type);
     } else if (action === 'name-test-sort') {
       toggleNameTestSort(event.target.dataset.key);
     } else if (action === 'name-test-sort-direction') {
@@ -22744,7 +22744,12 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
   let nameTestRecipesOpen = true;
   panel.addEventListener('toggle', (event) => {
     if (event.target.dataset && event.target.dataset.role === 'name-test-recipes-details') nameTestRecipesOpen = event.target.open;
+    if (event.target.dataset && event.target.dataset.role === 'name-test-cloud-all') {
+      if (event.target.open) nameTestCloudOpen.add(event.target.dataset.type);
+      else nameTestCloudOpen.delete(event.target.dataset.type);
+    }
   }, true);
+  const nameTestCloudOpen = new Set();
   function nameTestRecipeOptions(heroId) {
     const records = forgedRecordsShared();
     const key = `${forgedRecordsCache.generation}|${Number(heroId)}`;
@@ -22821,39 +22826,60 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
       .map((entry) => ({ name: entry.name, w: entry.sums.map((sum) => sum / entry.n / 100), n: entry.n, who: [...entry.who], calibrated: entry.calibrated, good: true, cloud: true }));
   }
 
+  function cloudNameTestTypes() {
+    const saved = readJsonStorage(CLOUD_NAME_TESTS_KEY, null);
+    const today = localDayKey(Date.now());
+    if (!saved || saved.day !== today || !Array.isArray(saved.rows)) return [];
+    const counts = new Map();
+    saved.rows.forEach((row) => {
+      if (!Array.isArray(row) || String(row[1]) !== today || !row[6]) return;
+      counts.set(row[6], (counts.get(row[6]) || 0) + 1);
+    });
+    return [...counts.keys()].sort((first, second) => counts.get(second) - counts.get(first));
+  }
+
+  // 測名時不會去管誰測了什麼，所以每種裝備都直接列前幾名，不用切換裝備才看得到
   function renderNameTestCloud(config) {
     const box = panel.querySelector('[data-role="name-test-cloud"]');
     if (!box) return;
     const saved = readJsonStorage(CLOUD_NAME_TESTS_KEY, null);
-    // 排序照上面自己結果的排序鈕（勾屬性加總、六圍、分數、用途、高低方向）
-    const sortEntries = (list) => {
-      const ranked = rankTestedNames(config, readSettingsFromPanel(), { names: list });
+    const settings = readSettingsFromPanel();
+    // 排序照上面自己結果的排序鈕（勾屬性加總、六圍、分數、用途、高低方向）；分數用那種裝備自己的權重
+    const sortEntries = (type, list) => {
+      const ranked = rankTestedNames({ ...config, type }, settings, { names: list });
       return config.sortLowFirst ? ranked.slice().reverse() : ranked;
     };
-    const all = cloudNameTestEntries(config.type, true);
-    const entries = sortEntries(all.filter((entry) => entry.calibrated));
-    const ownScale = sortEntries(all.filter((entry) => !entry.calibrated));
     const when = saved && saved.at && saved.day === localDayKey(Date.now()) ? new Date(saved.at).toLocaleTimeString('zh-TW', { hour12: false }) : '';
     const percent = (value) => (value * 100).toFixed(1);
-    const head = `<div class="row"><span style="flex:1;min-width:0;white-space:normal">雲端大家今天的${escapeHtml(config.type)}自測（排序跟上面的排序鈕一樣）${when ? `<span style="color:#888">・${when} 讀取</span>` : ''}</span><button data-action="name-test-cloud-refresh" style="flex:none" title="馬上從雲端讀一次（平常跟雲端同步一起，每 10 分鐘）">讀雲端</button></div>`;
-    if (!entries.length && !ownScale.length) {
-      box.innerHTML = head + '<div class="hint">還沒有人上傳今天這種裝備的自測（要開「雲端」同步）</div>';
+    const head = `<div class="row"><span style="flex:1;min-width:0;white-space:normal">雲端大家今天的自測・每種裝備前 3 名（排序跟上面的排序鈕一樣）${when ? `<span style="color:#888">・${when} 讀取</span>` : ''}</span><button data-action="name-test-cloud-refresh" style="flex:none" title="馬上從雲端讀一次（平常跟雲端同步一起，每 10 分鐘）">讀雲端</button></div>`;
+    const types = cloudNameTestTypes();
+    // 正在測的裝備排第一個
+    types.sort((first, second) => (second === config.type) - (first === config.type));
+    if (!types.length) {
+      box.innerHTML = head + '<div class="hint">今天還沒有人上傳自測（要開「雲端」同步）</div>';
       return;
     }
+    const TOP_COUNT = 3;
     const CLOUD_ROW_LIMIT = 100;
-    const rowsHtml = (list) =>
-      list
-        .slice(0, CLOUD_ROW_LIMIT)
-        .map((entry) => `<tr><td>${escapeHtml(entry.name)}</td>${entry.w.map((value) => `<td>${percent(value)}</td>`).join('')}<td>${percent(entry.six)}</td><td>${percent(entry.score)}</td><td>${entry.n}</td><td style="white-space:normal">${escapeHtml(entry.who.join('、'))}</td><td><button data-action="name-test-use" data-name="${escapeHtml(entry.name)}" title="今天${escapeHtml(config.type)}的鍛造名稱換成這個">用</button></td></tr>`)
-        .join('') + (list.length > CLOUD_ROW_LIMIT ? `<tr><td colspan="12" style="color:#888">還有 ${list.length - CLOUD_ROW_LIMIT} 個沒列出</td></tr>` : '');
+    const ownScaleTag = '<span style="color:#fbbf24" title="測的人當天沒做標準名，% 是跟他自己做過最好的比；同一個人的名稱之間可以比，跟換算過的或別人的不能直接比">（沒換算）</span>';
+    const rowHtml = (type, entry) =>
+      `<tr><td style="white-space:normal">${escapeHtml(entry.name)}${entry.calibrated ? '' : ownScaleTag}</td>${entry.w.map((value) => `<td>${percent(value)}</td>`).join('')}<td>${percent(entry.six)}</td><td>${percent(entry.score)}</td><td>${entry.n}</td><td style="white-space:normal">${escapeHtml(entry.who.join('、'))}</td><td><button data-action="name-test-use" data-type="${escapeHtml(type)}" data-name="${escapeHtml(entry.name)}" title="今天${escapeHtml(type)}的鍛造名稱換成這個">用</button></td></tr>`;
     const header = '<tr><th>名稱</th><th>攻</th><th>防</th><th>智</th><th>幸</th><th>重</th><th>耐</th><th>六圍</th><th>分數</th><th>件</th><th>誰測的</th><th></th></tr>';
-    box.innerHTML =
-      head +
-      `<table class="combat">${header}${
-        entries.length ? `<tr><td colspan="12" style="color:#86efac">換算成測名表尺度（大家可以直接比）</td></tr>${rowsHtml(entries)}` : ''
-      }${
-        ownScale.length ? `<tr><td colspan="12" style="color:#fbbf24;white-space:normal">沒換算（測的人當天沒做標準名，% 是跟他自己做過最好的比；同一個人的名稱之間可以比，跟上面或別人的不能直接比）</td></tr>${rowsHtml(ownScale)}` : ''
-      }</table>`;
+    const blocks = types.map((type) => {
+      const all = cloudNameTestEntries(type, true);
+      const calibrated = sortEntries(type, all.filter((entry) => entry.calibrated));
+      const ownScale = sortEntries(type, all.filter((entry) => !entry.calibrated));
+      if (!calibrated.length && !ownScale.length) return '';
+      // 換算過的大家可以直接比，優先列；沒有換算過的才拿各自尺度的頂上
+      const top = (calibrated.length ? calibrated : ownScale).slice(0, TOP_COUNT);
+      const rest = [...calibrated, ...ownScale].slice(0, CLOUD_ROW_LIMIT);
+      const counts = `換算 ${calibrated.length}・沒換算 ${ownScale.length}`;
+      const more = all.length > top.length
+        ? `<details data-role="name-test-cloud-all" data-type="${escapeHtml(type)}"${nameTestCloudOpen.has(type) ? ' open' : ''}><summary style="cursor:pointer;color:#aaa">全部 ${all.length} 個</summary><table class="combat">${header}${rest.map((entry) => rowHtml(type, entry)).join('')}${all.length > CLOUD_ROW_LIMIT ? `<tr><td colspan="12" style="color:#888">還有 ${all.length - CLOUD_ROW_LIMIT} 個沒列出</td></tr>` : ''}</table></details>`
+        : '';
+      return `<div style="margin-top:6px"><div style="font-weight:bold${type === config.type ? ';color:#93c5fd' : ''}">${escapeHtml(type)}<span style="font-weight:normal;color:#888">（${counts}）</span></div><table class="combat">${header}${top.map((entry) => rowHtml(type, entry)).join('')}</table>${more}</div>`;
+    });
+    box.innerHTML = head + blocks.join('');
   }
 
   async function refreshCloudNameShareNow() {
@@ -22914,14 +22940,13 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     return true;
   }
 
-  function useTestedName(name) {
-    const config = loadNameTest();
-    applyForgeNamesByType({ [`${config.type}|use`]: name, [`${config.type}|sell`]: name });
+  function useTestedName(name, type = loadNameTest().type) {
+    applyForgeNamesByType({ [`${type}|use`]: name, [`${type}|sell`]: name });
     // 自己挑的：今天的名稱就算定了，輔助換名稱今天也不再換
     markForgeNameManualToday();
     renderForgePlanOverview();
     wakeForgeRunner();
-    setStatus(`${config.type}的鍛造名稱換成「${name}」`);
+    setStatus(`${type}的鍛造名稱換成「${name}」`);
   }
 
   function nameTestLog(message) {
