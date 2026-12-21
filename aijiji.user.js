@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         愛吉吉
 // @namespace    local.auto-clicker
-// @version      7.41
+// @version      7.42
 // @description  原地狩獵，可輔助移動到目標關卡（含子區域與地形切換）；可鍛造；體力與血條低時輔助用道具補給；統計戰鬥傷害、治療、控制、擊殺
 // @match        https://myteam.swordgale.online/*
 // @grant        none
@@ -738,6 +738,9 @@
     transferCloudEnabled: false,
     // 雲端轉角色要這個帳號付錢，預設每次都要按同意；這裡列的帳號 ID（自己的其他帳號）免問
     transferTrustedIds: '',
+    // 雲端轉帳密語：自己的帳號都填同一組，雲端上的轉帳內容加密，拿到試算表網址的人看不到；
+    // 填了就只接受解得開的要求（沒填密語的人寫的一律不理）
+    transferSecret: '',
     // 查拍賣場英雄：照卡片種類（不是玩家取的名字）、價格、等級、潛能評價提醒或買玩家掛賣的英雄。
     // cardBuyEnabled 是總開關（查不查），會不會花錢另外由 cardAutoBuyEnabled 決定
     cardBuyEnabled: false,
@@ -2010,6 +2013,8 @@
         <div class="hint">做法：請對方把 1 個材料掛成這個價格，這個帳號再買下。拍賣沒有手續費，金額全部到對方；別人不會花大錢買 1 個泥土，不怕被搶</div>
         <label class="row"><input data-field="transferCloudEnabled" type="checkbox" style="flex:none;width:auto"> 接受雲端轉帳（每 30 秒看一次雲端有沒有要這個帳號掛單）</label>
         <div class="hint">對方在中繼站上就直接傳（幾秒）；不在（例如在別台電腦）就透過雲端試算表慢慢傳：收錢那邊要勾上面這格，約 30～60 秒掛單，這邊最多等 3 分鐘、掛上就買</div>
+        <div class="row">雲端密語<input data-field="transferSecret" type="password" autocomplete="off" placeholder="自己的帳號都填同一組" style="flex:1;min-width:0"></div>
+        <div class="hint">填了以後，雲端上的轉帳（轉金幣、轉角色）整筆加密，拿到試算表網址的人看不到誰轉給誰、多少錢、暗號；也只接受同一組密語寫的要求，別人假冒你的帳號寫的會被略過。自己的每個帳號都要填一樣的，不然彼此讀不到。組隊邀請要給別的玩家看，不加密</div>
       </fieldset>
       <fieldset class="group">
         <legend>轉角色給對方</legend>
@@ -4255,10 +4260,6 @@
     panel.querySelector('[data-role="transfer-log"]').textContent = message;
   }
 
-  function transferToken() {
-    return `#${Math.random().toString(36).slice(2, 8)}`;
-  }
-
   // 同一個帳號可能開好幾個分頁，取最近回報的那個
   async function relayAccounts(settings) {
     if (!relayOn(settings)) throw new Error('中繼站總開關沒開（打怪 → 主流程「使用中繼站」）');
@@ -4377,15 +4378,20 @@
       const found = await inTransferTurn(readSettingsFromPanel(), async () => {
         const trades = (await sendGameRequestNow(`/api/trades?type=${arm.kind}`))[arm.kind] || [];
         if (transferWatch.arm !== arm) return null;
+        // 賣家 id 是遊戲伺服器給的，別人改不了：暗號、賣家都對才算；價格、品名不對就不買
         const trade = trades.find((candidate) => candidate.message === arm.token && Number(candidate.sellerId) === Number(arm.sellerId));
-        if (!trade || Number(trade.price) !== Number(arm.price)) return trade ? { trade } : null;
+        if (!trade || Number(trade.price) !== Number(arm.price) || !transferNameMatches(arm, trade)) return trade ? { trade } : null;
         return { trade, result: await sendGameRequestNow(`/api/trades/${trade.id}/buy`, { method: 'POST' }) };
       });
       if (transferWatch.arm !== arm) return;
       if (found) {
         const { trade, result } = found;
         if (!result) {
-          disarmTransfer(`轉移：掛單價格 $${Number(trade.price).toLocaleString()} 跟約定的 $${Number(arm.price).toLocaleString()} 不一樣，不買`);
+          disarmTransfer(
+            Number(trade.price) !== Number(arm.price)
+              ? `轉移：掛單價格 $${Number(trade.price).toLocaleString()} 跟約定的 $${Number(arm.price).toLocaleString()} 不一樣，不買`
+              : `轉移：掛的是「${trade.name || trade.type || '?'}」，跟約定的「${arm.expectName}」不一樣，不買`
+          );
           return;
         }
         refreshGameView([['profile'], ['market'], ['heroes'], ['items']]);
@@ -4400,6 +4406,13 @@
       }
     }
     transferWatch.timerId = backgroundTimer.setTimeout(pollArmedTransfer, arm.pollMilliseconds || TRANSFER_POLL_MILLISECONDS);
+  }
+
+  // 角色的掛單有玩家取的名字（name）和卡片種類（type），對其中一個就算
+  function transferNameMatches(arm, trade) {
+    if (!arm.expectName) return true;
+    const expected = String(arm.expectName).trim();
+    return [trade.name, trade.type].some((value) => String(value || '').trim() === expected);
   }
 
   // 收錢的一方：照對方的要求把 1 個材料掛成約定的價格（付錢的一方已經在待命）
@@ -5053,12 +5066,86 @@
     return settings.cloudName || (dashboard.profile && dashboard.profile.nickname) || '未署名';
   }
 
+  // 雲端轉帳加密：密語 → PBKDF2 → AES-GCM。GCM 解得開就代表是同一組密語寫的、內容沒被改過，
+  // 所以填了密語的帳號只信解得開的列；一列加密後只剩亂碼放在 mine 欄，其他欄留空，試算表端不用改
+  const TRANSFER_ENCRYPTED_EVENT = 'enc';
+  const transferKeyCache = { secret: '', key: null };
+
+  async function transferKey(secret) {
+    if (transferKeyCache.secret === secret && transferKeyCache.key) return transferKeyCache.key;
+    const material = await crypto.subtle.importKey('raw', new TextEncoder().encode(secret), 'PBKDF2', false, ['deriveKey']);
+    const key = await crypto.subtle.deriveKey(
+      { name: 'PBKDF2', salt: new TextEncoder().encode('aijiji-transfers-v1'), iterations: 150000, hash: 'SHA-256' },
+      material,
+      { name: 'AES-GCM', length: 256 },
+      false,
+      ['encrypt', 'decrypt']
+    );
+    transferKeyCache.secret = secret;
+    transferKeyCache.key = key;
+    return key;
+  }
+
+  function bytesToBase64(bytes) {
+    let text = '';
+    bytes.forEach((byte) => (text += String.fromCharCode(byte)));
+    return btoa(text);
+  }
+
+  async function encryptTransferRow(secret, row) {
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const sealed = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, await transferKey(secret), new TextEncoder().encode(JSON.stringify(row))));
+    const packed = new Uint8Array(iv.length + sealed.length);
+    packed.set(iv);
+    packed.set(sealed, iv.length);
+    const randomKey = bytesToBase64(crypto.getRandomValues(new Uint8Array(12)));
+    return [`e:${randomKey}`, '', 0, 0, 0, bytesToBase64(packed), '', TRANSFER_ENCRYPTED_EVENT, 0];
+  }
+
+  async function decryptTransferCell(secret, text) {
+    try {
+      const packed = Uint8Array.from(atob(String(text)), (char) => char.charCodeAt(0));
+      const opened = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: packed.slice(0, 12) }, await transferKey(secret), packed.slice(12));
+      const row = JSON.parse(new TextDecoder().decode(opened));
+      return Array.isArray(row) ? row : null;
+    } catch {
+      return null;
+    }
+  }
+
+  // 讀到的雲端列換成原本的欄位排法：有密語就只留解得開的（明碼的也不要），沒密語就只留明碼的
+  async function readableTransferRows(settings, rows) {
+    const secret = String(settings.transferSecret || '');
+    const result = [];
+    for (const row of rows || []) {
+      if (!Array.isArray(row)) continue;
+      const encrypted = String(row[7]) === TRANSFER_ENCRYPTED_EVENT;
+      if (!secret) {
+        if (!encrypted) result.push(row);
+        continue;
+      }
+      if (!encrypted) continue;
+      const opened = await decryptTransferCell(secret, row[5]);
+      if (opened) result.push(opened);
+    }
+    return result;
+  }
+
+  // 暗號只有買賣兩邊知道（加密後雲端上也看不到），猜不到才不會有人掛同暗號的單
+  function strongTransferToken() {
+    return `#${bytesToBase64(crypto.getRandomValues(new Uint8Array(9))).replace(/[+/=]/g, '').slice(0, 10)}`;
+  }
+
   async function postTransferEvent(settings, transfer, eventName) {
+    const plain = [`${transfer.id}:${eventName}`, transfer.id, transfer.from, transfer.to, transfer.amount, transfer.mine, transfer.token, eventName, Date.now()];
+    const secret = String(settings.transferSecret || '');
+    // 加密的列，雲端署名也不寫暱稱，免得看得出是誰在轉
+    const row = secret ? await encryptTransferRow(secret, [...plain, cloudContributor(settings)]) : plain;
     const result = await cloudRequest(cloudUrlOf(settings), {
       method: 'POST',
       body: JSON.stringify({
-        contributor: cloudContributor(settings),
-        transfers: [[`${transfer.id}:${eventName}`, transfer.id, transfer.from, transfer.to, transfer.amount, transfer.mine, transfer.token, eventName, Date.now()]],
+        contributor: secret ? '加密' : cloudContributor(settings),
+        transfers: [row],
       }),
     });
     if (!result.added || result.added.transfers === undefined) throw new Error('雲端試算表是舊版，沒有轉帳分頁（要更新 Apps Script 並重新部署）');
@@ -5075,7 +5162,7 @@
       const page = await cloudRequest(`${url}?only=transfers&after_transfers=${transferCloud.row}`);
       if (!page.transfers) return;
       transferCloud.row = page.transfers.next;
-      const events = page.transfers.rows.map(([, id, from, to, amount, mine, token, eventName, at, contributor]) => ({
+      const events = (await readableTransferRows(settings, page.transfers.rows)).map(([, id, from, to, amount, mine, token, eventName, at, contributor]) => ({
         id: String(id), from: Number(from), to: Number(to), amount: Number(amount), mine: String(mine), token: String(token), event: String(eventName), at: Number(at),
         contributor: String(contributor || ''),
       }));
@@ -5144,16 +5231,16 @@
       return;
     }
     rememberTransferTarget(target);
-    const token = transferToken();
+    const token = strongTransferToken();
     if (viaRelay) {
       // 自己先待命再叫對方掛，對方一掛上就買
-      await armTransfer({ kind: 'mines', token, price: amount, sellerId: target.accountId, relay: true });
+      await armTransfer({ kind: 'mines', token, price: amount, sellerId: target.accountId, relay: true, expectName: mine });
       await sendRelayCommand(settings, target.accountId, { type: 'transferList', mine, price: amount, token, relay: true });
       transferLog(`已請「${target.nickname}」掛單，這個帳號待命中，一掛上就買（約 5～10 秒）`);
       return;
     }
     const transfer = { id: `${profile.id}-${Date.now()}`, from: Number(profile.id), to: target.accountId, amount, mine, token };
-    await armTransfer({ kind: 'mines', token, price: amount, sellerId: target.accountId, waitMilliseconds: TRANSFER_CLOUD_EXPIRE_MILLISECONDS, pollMilliseconds: TRANSFER_CLOUD_BUY_POLL_MILLISECONDS });
+    await armTransfer({ kind: 'mines', token, price: amount, sellerId: target.accountId, waitMilliseconds: TRANSFER_CLOUD_EXPIRE_MILLISECONDS, pollMilliseconds: TRANSFER_CLOUD_BUY_POLL_MILLISECONDS, expectName: mine });
     try {
       await postTransferEvent(settings, transfer, 'request');
     } catch (error) {
@@ -5185,7 +5272,8 @@
       await wait(TRANSFER_CLOUD_ANSWER_POLL_MILLISECONDS);
       try {
         const page = await cloudRequest(`${cloudUrlOf(settings)}?only=transfers&after_transfers=-100`);
-        const row = ((page.transfers && page.transfers.rows) || []).find(([, id, , , , , , eventName]) => String(id) === transferId && eventNames.includes(String(eventName)));
+        const rows = await readableTransferRows(settings, (page.transfers && page.transfers.rows) || []);
+        const row = rows.find(([, id, , , , , , eventName]) => String(id) === transferId && eventNames.includes(String(eventName)));
         if (row) return { event: String(row[7]), note: String(row[5]) };
       } catch {
         // 雲端偶爾連不上，繼續等
@@ -5252,7 +5340,7 @@
       return;
     }
     rememberTransferTarget(target);
-    const token = transferToken();
+    const token = strongTransferToken();
     if (viaRelay) {
       await sendRelayCommand(settings, target.accountId, { type: 'transferArm', kind: 'heroes', token, price, sellerId: profile.id, relay: true });
       transferLog(`等「${target.nickname}」待命…`);
@@ -5302,7 +5390,7 @@
     }
     const resume = pauseScriptsForTransfer();
     try {
-      await armTransfer({ kind: 'heroes', token: request.token, price: request.amount, sellerId: request.from, waitMilliseconds: TRANSFER_CLOUD_HERO_WAIT_MILLISECONDS, onEnd: resume });
+      await armTransfer({ kind: 'heroes', token: request.token, price: request.amount, sellerId: request.from, waitMilliseconds: TRANSFER_CLOUD_HERO_WAIT_MILLISECONDS, onEnd: resume, expectName: request.mine });
       await postTransferEvent(settings, request, 'armed');
       transferLog(`雲端轉角色：待命買「${request.mine}」（$${request.amount.toLocaleString()}），狩獵、鍛造先停下`);
     } catch (error) {
