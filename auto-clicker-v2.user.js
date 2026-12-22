@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         愛吉吉
 // @namespace    local.auto-clicker
-// @version      7.57
+// @version      7.58
 // @description  原地狩獵，可輔助移動到目標關卡（含子區域與地形切換）；可鍛造；體力與血條低時輔助用道具補給；統計戰鬥傷害、治療、控制、擊殺
 // @match        https://myteam.swordgale.online/*
 // @grant        none
@@ -4597,6 +4597,13 @@
     writeJsonStorage(UNSELLABLE_EQUIPMENT_NAMES_KEY, [...names].slice(-200));
   }
 
+  // 遊戲上顯示「此裝備不可交易」的（活動送的）回收價是 0，掛單前就先排除，不用等被拒；
+  // 欄位名稱沒實際看過，常見的幾種「不能交易」旗標也一起認
+  function isUntradeableEquipment(equipment) {
+    if ('recyclePrice' in equipment && equipment.recyclePrice !== null && Number(equipment.recyclePrice) === 0) return true;
+    return equipment.tradable === false || equipment.tradeable === false || equipment.canTrade === false || equipment.isTradable === false || equipment.untradable === true || equipment.noTrade === true;
+  }
+
   function pickSupplyEquipments(spec, equipments, count) {
     const locked = lockedEquipmentIds();
     const kept = noAutoEquipIds();
@@ -4611,6 +4618,7 @@
           !kept.has(Number(equipment.id)) &&
           !unsellable.has(Number(equipment.id)) &&
           !unsellableNames.has(String(equipment.name || '').trim()) &&
+          !isUntradeableEquipment(equipment) &&
           matchesEquipSpec(spec, equipment)
       )
       .sort((first, second) => equipSupplyDistance(spec, first) - equipSupplyDistance(spec, second) || (Number(second.dur) || 0) - (Number(first.dur) || 0))
