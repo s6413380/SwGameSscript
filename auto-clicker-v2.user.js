@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         愛吉吉
 // @namespace    local.auto-clicker
-// @version      7.49
+// @version      7.50
 // @description  原地狩獵，可輔助移動到目標關卡（含子區域與地形切換）；可鍛造；體力與血條低時輔助用道具補給；統計戰鬥傷害、治療、控制、擊殺
 // @match        https://myteam.swordgale.online/*
 // @grant        none
@@ -26190,9 +26190,21 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
   }
 
   // 標題是「品質的名稱」；不限標籤，整段文字就是這個格式的短元素都算（取最內層那個）
+  // 背包裝備一多，整頁每個 div/span 都取一次 textContent 會很卡：只從含品質字的文字節點往上看幾層
+  const DETAIL_HEADING_TAGS = new Set(['H1', 'H2', 'H3', 'H4', 'DIV', 'SPAN', 'P']);
   function equipmentDetailHeadings() {
     const qualityPattern = new RegExp(`^(${Object.keys(QUALITY_MULTIPLIERS).join('|')})的\\S`);
-    return [...document.body.querySelectorAll('h1, h2, h3, h4, div, span, p')].filter((element) => {
+    const qualityWord = new RegExp(Object.keys(QUALITY_MULTIPLIERS).join('|'));
+    const candidates = new Set();
+    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, {
+      acceptNode: (node) => (qualityWord.test(node.nodeValue) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT),
+    });
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      for (let element = node.parentElement, depth = 0; element && element !== document.body && depth < 4; element = element.parentElement, depth++) {
+        if (DETAIL_HEADING_TAGS.has(element.tagName)) candidates.add(element);
+      }
+    }
+    return [...candidates].filter((element) => {
       if (element.children.length > 3 || panel.contains(element) || element.closest(`[${FORGE_DETAIL_MARK}]`)) return false;
       const text = element.textContent.replace(/\s+/g, ' ').trim();
       return (
@@ -27129,6 +27141,15 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     return labels.includes('名稱') && labels.includes('品質') && labels.includes('攻擊');
   }
 
+  const itemRowIds = new WeakMap();
+  function cachedRowEquipmentId(row) {
+    const known = itemRowIds.get(row);
+    if (known) return known;
+    const id = rowEquipmentId(row);
+    if (id) itemRowIds.set(row, id);
+    return id;
+  }
+
   function markLockedEquipmentRows(table) {
     const nameColumn = itemHeadCells(table).findIndex((cell) => cell.textContent.replace(/\s+/g, '') === '名稱');
     const locked = lockedEquipmentIds();
@@ -27136,7 +27157,7 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     const blocked = noAutoEquipIds();
     const tested = nameTestItemIds();
     table.querySelectorAll(':scope > tbody > tr').forEach((row) => {
-      const id = locked.size || forSale.size || blocked.size || tested.size ? rowEquipmentId(row) : 0;
+      const id = locked.size || forSale.size || blocked.size || tested.size ? cachedRowEquipmentId(row) : 0;
       const isLocked = locked.has(id);
       const isForSale = !isLocked && forSale.has(id);
       const isTest = !isLocked && !isForSale && tested.has(id);
@@ -29246,6 +29267,26 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     });
   }
 
+  // 手動打怪時人在戰鬥頁，裝備清單沒掛著不會重抓；插件在背景打、人在背包頁時，每場耐久一變遊戲就重抓整包裝備、整張表重畫，
+  // 裝備多就卡。背包頁上先只標成過期，最多 60 秒真的重抓一次（耐久數字會晚一點更新）
+  const ITEMS_PAGE_EQUIP_REFRESH_MILLISECONDS = 60000;
+  const itemsPageRefresh = { timer: null, lastAt: 0 };
+  function invalidateGameEquipments(client) {
+    if (!isItemsPage()) {
+      client.invalidateQueries({ queryKey: ['equipments'] });
+      return;
+    }
+    client.invalidateQueries({ queryKey: ['equipments'], refetchType: 'none' });
+    if (itemsPageRefresh.timer) return;
+    const delay = Math.max(0, itemsPageRefresh.lastAt + ITEMS_PAGE_EQUIP_REFRESH_MILLISECONDS - Date.now());
+    itemsPageRefresh.timer = setTimeout(() => {
+      itemsPageRefresh.timer = null;
+      itemsPageRefresh.lastAt = Date.now();
+      const latest = findGameQueryClient();
+      if (latest && isItemsPage()) latest.invalidateQueries({ queryKey: ['equipments'] });
+    }, delay);
+  }
+
   // 照遊戲自己按「原地掛機」後的做法更新畫面：隊伍狀態直接換成回應裡的，不另外重抓，伺服器看到的請求跟手動一樣
   function syncGameHuntView(...args) {
     return perfTimed('syncGameHuntView', () => syncGameHuntViewUntimed(...args));
@@ -29263,7 +29304,7 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
       client.cancelQueries({ queryKey: ['profile'], exact: true });
       client.setQueryData(['profile'], (profile) => profile && { ...profile, money: data.money ?? profile.money, huntCount: data.huntCount ?? profile.huntCount });
       client.invalidateQueries({ queryKey: ['heroes', 'collections'] });
-      if (Array.isArray(data.equipmentChanges) && data.equipmentChanges.length) client.invalidateQueries({ queryKey: ['equipments'] });
+      if (Array.isArray(data.equipmentChanges) && data.equipmentChanges.length) invalidateGameEquipments(client);
       if (data.huntInfo) {
         const before = client.getQueryData(['heroes', 'hunt']);
         if (!before || before.huntZone !== data.huntInfo.huntZone || before.huntStage !== data.huntInfo.huntStage) {
