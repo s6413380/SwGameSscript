@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         愛吉吉
 // @namespace    local.auto-clicker
-// @version      7.55
+// @version      7.56
 // @description  原地狩獵，可輔助移動到目標關卡（含子區域與地形切換）；可鍛造；體力與血條低時輔助用道具補給；統計戰鬥傷害、治療、控制、擊殺
 // @match        https://myteam.swordgale.online/*
 // @grant        none
@@ -4512,6 +4512,8 @@
   const EQUIP_SUPPLY_BUY_MILLISECONDS = 90000;
   const EQUIP_SUPPLY_COOLDOWN_MILLISECONDS = 15 * 60000;
   const EQUIP_SUPPLY_SPARE_PICKS = 4;
+  const EQUIP_SELL_LISTING_LIMIT = 8;
+  const EQUIP_SUPPLY_PRICE_SPREAD = 999;
   const equipSupply = { busy: false, lastAt: new Map(), pending: null, pendingKey: '', pausedMessage: '', spareCheckedAt: 0 };
 
   // 跟換裝挑裝備的條件一樣：個別設定的部位條件優先，沒設才用共用的「用條件挑」或勾選清單
@@ -4613,6 +4615,23 @@
     return (data && (data.equipments || data.trades)) || [];
   }
 
+  async function sellerEquipmentTrades() {
+    const own = await ownEquipmentTrades().catch(() => []);
+    if (own.length || !transferCloud.accountId) return own;
+    const market = (await requestGameApi('/api/trades?type=equipments')).equipments || [];
+    return market.filter((trade) => Number(trade.sellerId) === transferCloud.accountId);
+  }
+
+  // 每筆請求用自己的價格（約定價 + 1～999，跟現有的掛單都不同）：幾個帳號同時來要，各買各的，撤回也認得出
+  function uniqueListPrice(price, trades) {
+    const used = new Set(trades.map((trade) => Number(trade.price)));
+    for (let attempt = 0; attempt < 50; attempt++) {
+      const candidate = price + 1 + Math.floor(Math.random() * EQUIP_SUPPLY_PRICE_SPREAD);
+      if (!used.has(candidate)) return candidate;
+    }
+    return price + 1 + Math.floor(Math.random() * EQUIP_SUPPLY_PRICE_SPREAD);
+  }
+
   async function supplyEquipmentRequest(settings, request) {
     let spec;
     try {
@@ -4621,9 +4640,19 @@
       return;
     }
     if (!spec || !Array.isArray(spec.types)) return;
-    const count = Math.max(1, Math.min(EQUIP_SUPPLY_MAX_COUNT, Number(spec.count) || 1));
-    const price = Math.floor(Number(request.amount) || 0);
-    if (price < 1) return;
+    const wantCount = Math.max(1, Math.min(EQUIP_SUPPLY_MAX_COUNT, Number(spec.count) || 1));
+    const agreedPrice = Math.floor(Number(request.amount) || 0);
+    if (agreedPrice < 1) return;
+    const existing = await sellerEquipmentTrades().catch(() => []);
+    // 遊戲同時最多掛 8 張：前一個帳號的單還掛著就只掛剩下的空位
+    const slots = EQUIP_SELL_LISTING_LIMIT - existing.length;
+    if (slots < 1) {
+      transferLog(`缺裝備：帳號 ${request.from} 要裝備，但掛單已經滿 ${EQUIP_SELL_LISTING_LIMIT} 張，這次不掛`);
+      await postTransferEvent(settings, { ...request, amount: 0, mine: 'full' }, 'equipNone').catch(() => {});
+      return;
+    }
+    const count = Math.min(wantCount, slots);
+    const price = uniqueListPrice(agreedPrice, existing);
     await refreshEquipments();
     // 多挑幾件備用：前面的掛不上（不能交易）就換下一件，湊滿要的件數
     const picks = pickSupplyEquipments(spec, state.equipments, count + EQUIP_SUPPLY_SPARE_PICKS);
@@ -4632,7 +4661,7 @@
       await postTransferEvent(settings, { ...request, amount: 0, mine: '' }, 'equipNone').catch(() => {});
       return;
     }
-    const before = new Set((await ownEquipmentTrades()).map((trade) => trade.id));
+    const before = new Set(existing.map((trade) => trade.id));
     let listed = 0;
     const listedEquipments = [];
     for (const equipment of picks) {
@@ -4646,6 +4675,10 @@
         listed += 1;
         listedEquipments.push(equipment);
       } catch (error) {
+        if (/上限|已滿|太多/.test(error.message)) {
+          transferLog(`缺裝備：「${equipment.name}」掛單失敗（${error.message}），掛單數到上限，先停`);
+          break;
+        }
         const refused = /無此裝備|不是閒置|不可交易|不能交易/.test(error.message);
         if (refused) rememberUnsellableEquipment(equipment.id);
         transferLog(`缺裝備：「${equipment.name}」掛單失敗（${error.message}）${refused ? '，記下這件不能賣，之後不再挑，改掛下一件' : ''}`);
@@ -4657,7 +4690,7 @@
     // 掛單清單偶爾還沒更新，多讀幾次直到看到全部新掛的
     let tradeIds = [];
     for (let attempt = 0; listed && attempt < 4; attempt++) {
-      tradeIds = (await ownEquipmentTrades()).filter((trade) => !before.has(trade.id) && Number(trade.price) === price).map((trade) => trade.id);
+      tradeIds = (await sellerEquipmentTrades()).filter((trade) => !before.has(trade.id) && Number(trade.price) === price).map((trade) => trade.id);
       if (tradeIds.length >= listed) break;
       await wait(1500);
     }
@@ -4666,15 +4699,16 @@
       const own = await ownEquipmentTrades().catch(() => []);
       transferLog(`缺裝備：掛了 ${listed} 件，但自己的掛單清單讀到 ${own.length} 筆、對不到新掛的（欄位：${Object.keys(own[0] || {}).slice(0, 12).join(',') || '無'}），請對方照賣家和價格買`);
     }
-    await postTransferEvent(settings, { ...request, amount: listed, mine: JSON.stringify(tradeIds) }, listed ? 'equipListed' : 'equipNone').catch(() => {});
+    await postTransferEvent(settings, { ...request, amount: listed, mine: JSON.stringify({ ids: tradeIds, price }) }, listed ? 'equipListed' : 'equipNone').catch(() => {});
     transferLog(`缺裝備：幫帳號 ${request.from} 掛了 ${listed} 件 ${spec.types.join('／')}（每件 $${price.toLocaleString()}）：${listedEquipments.map((equipment) => equipment.name).join('、') || '無'}`);
-    if (listed) backgroundTimer.setTimeout(() => cancelLeftoverEquipments(tradeIds), EQUIP_SUPPLY_LISTED_MILLISECONDS);
+    if (listed) backgroundTimer.setTimeout(() => cancelLeftoverEquipments(tradeIds, price), EQUIP_SUPPLY_LISTED_MILLISECONDS);
   }
 
-  async function cancelLeftoverEquipments(tradeIds) {
+  // 價格是這筆請求專用的，編號讀不到時用價格認
+  async function cancelLeftoverEquipments(tradeIds, price = 0) {
     try {
       const ids = new Set(tradeIds);
-      const trades = (await ownEquipmentTrades()).filter((trade) => ids.has(trade.id));
+      const trades = (await sellerEquipmentTrades()).filter((trade) => ids.has(trade.id) || (price && Number(trade.price) === price));
       for (const trade of trades) await requestGameApi(`/api/trades/${trade.id}/cancel?own=true`, { method: 'POST' });
       if (trades.length) {
         transferLog(`缺裝備：${trades.length} 件沒被買走，已撤回掛單`);
@@ -4773,16 +4807,13 @@
     equipSupplyLog(`${hero ? hero.name : need.heroId} 缺${spec.types.join('／')}，已請帳號 ${sellerId} 掛 ${count} 件（每件 $${price.toLocaleString()}），等對方回覆`);
     const answer = await waitCloudEvent(settings, request.id, ['equipListed', 'equipNone'], EQUIP_SUPPLY_ANSWER_MILLISECONDS);
     if (!answer) throw new Error(`帳號 ${sellerId} 3 分鐘內沒回應（有開分頁、勾「當賣方」、密語一樣嗎？）`);
-    if (answer.event === 'equipNone') throw new Error(`帳號 ${sellerId} 沒有符合的閒置裝備`);
-    let tradeIds = [];
-    try {
-      tradeIds = JSON.parse(answer.note);
-    } catch {
-      tradeIds = [];
+    if (answer.event === 'equipNone') {
+      throw new Error(answer.note === 'full' ? `帳號 ${sellerId} 的掛單已經滿 ${EQUIP_SELL_LISTING_LIMIT} 張（可能正在給另一個帳號），等一下再買` : `帳號 ${sellerId} 沒有符合的閒置裝備`);
     }
-    // 編號是空的（賣方讀不到自己的掛單清單）也照買：buySuppliedEquipments 會改認賣家＋價格＋種類
-    if (!Array.isArray(tradeIds)) tradeIds = [];
-    const bought = await buySuppliedEquipments({ tradeIds, sellerId, price, count, spec });
+    const { tradeIds, listPrice } = parseEquipListed(answer.note, price);
+    if (listPrice < price || listPrice > price + EQUIP_SUPPLY_PRICE_SPREAD) throw new Error(`帳號 ${sellerId} 掛的價格 $${listPrice.toLocaleString()} 跟約定的差太多，不買`);
+    // 編號是空的（賣方讀不到自己的掛單清單）也照買：buySuppliedEquipments 會改認賣家＋這筆專用的價格＋種類
+    const bought = await buySuppliedEquipments({ tradeIds, sellerId, price: listPrice, count, spec });
     state.equipmentsAt = 0;
     await refreshEquipments().catch(() => {});
     if (need.worn) state.equipApiSkipped.delete(need.worn.id);
@@ -4792,6 +4823,21 @@
     equipSupplyLog(`買到 ${bought.length} 件：${bought.join('、')}，換裝會重找`);
     showToast(`缺裝備：從帳號 ${sellerId} 買到 ${bought.length} 件`);
     return bought.length;
+  }
+
+  // 7.56 起賣方回 {ids, price}（每筆請求自己的價格）；更舊的只回編號陣列，價格就是約定價
+  function parseEquipListed(note, agreedPrice) {
+    let parsed = null;
+    try {
+      parsed = JSON.parse(note);
+    } catch {
+      parsed = null;
+    }
+    if (Array.isArray(parsed)) return { tradeIds: parsed, listPrice: agreedPrice };
+    if (parsed && typeof parsed === 'object') {
+      return { tradeIds: Array.isArray(parsed.ids) ? parsed.ids : [], listPrice: Math.floor(Number(parsed.price) || agreedPrice) };
+    }
+    return { tradeIds: [], listPrice: agreedPrice };
   }
 
   // 只買賣家 id（遊戲伺服器給的，別人改不了）和約定價格都對的；賣方傳回的掛單編號優先，
