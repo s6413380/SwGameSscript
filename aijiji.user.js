@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         愛吉吉
 // @namespace    local.auto-clicker
-// @version      7.58
+// @version      7.59
 // @description  原地狩獵，可輔助移動到目標關卡（含子區域與地形切換）；可鍛造；體力與血條低時輔助用道具補給；統計戰鬥傷害、治療、控制、擊殺
 // @match        https://myteam.swordgale.online/*
 // @grant        none
@@ -25586,7 +25586,22 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
 
   // Apps Script 偶爾整個卡住不回；沒逾時的話等它的流程（例如賣方看雲端）會永遠卡在「忙碌中」
   const CLOUD_REQUEST_TIMEOUT_MILLISECONDS = 45000;
+  // 連不上（Failed to fetch、逾時）多半是 Apps Script 一時忙不過來，隔幾秒再試；
+  // 重送 POST 不怕重複，試算表照第一欄去重
+  const CLOUD_RETRY_GAPS = [[2000, 4000], [5000, 9000]];
   async function cloudRequest(url, options = {}) {
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return await cloudRequestTimed(url, options);
+      } catch (error) {
+        const network = error instanceof TypeError || /45 秒沒回應|Failed to fetch|NetworkError|HTTP 5\d\d/.test(error.message);
+        if (!network || attempt >= CLOUD_RETRY_GAPS.length) throw error;
+        await wait(randomGap(...CLOUD_RETRY_GAPS[attempt]));
+      }
+    }
+  }
+
+  async function cloudRequestTimed(url, options = {}) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), CLOUD_REQUEST_TIMEOUT_MILLISECONDS);
     try {
