@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         愛吉吉
 // @namespace    local.auto-clicker
-// @version      7.56
+// @version      7.57
 // @description  原地狩獵，可輔助移動到目標關卡（含子區域與地形切換）；可鍛造；體力與血條低時輔助用道具補給；統計戰鬥傷害、治療、控制、擊殺
 // @match        https://myteam.swordgale.online/*
 // @grant        none
@@ -4580,18 +4580,39 @@
     return new Set(readJsonStorage(UNSELLABLE_EQUIPMENT_KEY, []).map(Number));
   }
 
-  function rememberUnsellableEquipment(equipmentId) {
+  // 活動送的通常好幾件同名：一件被拒，同名的都當不能賣
+  const UNSELLABLE_EQUIPMENT_NAMES_KEY = 'aijijiUnsellableEquipmentNames';
+  function unsellableEquipmentNames() {
+    return new Set(readJsonStorage(UNSELLABLE_EQUIPMENT_NAMES_KEY, []).map(String));
+  }
+
+  function rememberUnsellableEquipment(equipmentId, name = '') {
     const ids = unsellableEquipmentIds();
     ids.add(Number(equipmentId));
     writeJsonStorage(UNSELLABLE_EQUIPMENT_KEY, [...ids].slice(-500));
+    const cleanName = String(name || '').trim();
+    if (!cleanName) return;
+    const names = unsellableEquipmentNames();
+    names.add(cleanName);
+    writeJsonStorage(UNSELLABLE_EQUIPMENT_NAMES_KEY, [...names].slice(-200));
   }
 
   function pickSupplyEquipments(spec, equipments, count) {
     const locked = lockedEquipmentIds();
     const kept = noAutoEquipIds();
     const unsellable = unsellableEquipmentIds();
+    const unsellableNames = unsellableEquipmentNames();
     return equipments
-      .filter((equipment) => equipment.equipped === null && equipment.state === 0 && !locked.has(Number(equipment.id)) && !kept.has(Number(equipment.id)) && !unsellable.has(Number(equipment.id)) && matchesEquipSpec(spec, equipment))
+      .filter(
+        (equipment) =>
+          equipment.equipped === null &&
+          equipment.state === 0 &&
+          !locked.has(Number(equipment.id)) &&
+          !kept.has(Number(equipment.id)) &&
+          !unsellable.has(Number(equipment.id)) &&
+          !unsellableNames.has(String(equipment.name || '').trim()) &&
+          matchesEquipSpec(spec, equipment)
+      )
       .sort((first, second) => equipSupplyDistance(spec, first) - equipSupplyDistance(spec, second) || (Number(second.dur) || 0) - (Number(first.dur) || 0))
       .slice(0, count);
   }
@@ -4664,8 +4685,10 @@
     const before = new Set(existing.map((trade) => trade.id));
     let listed = 0;
     const listedEquipments = [];
+    const refusedNames = new Set();
     for (const equipment of picks) {
       if (listed >= count) break;
+      if (refusedNames.has(String(equipment.name || '').trim())) continue;
       try {
         await requestGameApi(`${EQUIPMENTS_API}/${equipment.id}/sell`, {
           method: 'POST',
@@ -4680,8 +4703,11 @@
           break;
         }
         const refused = /無此裝備|不是閒置|不可交易|不能交易/.test(error.message);
-        if (refused) rememberUnsellableEquipment(equipment.id);
-        transferLog(`缺裝備：「${equipment.name}」掛單失敗（${error.message}）${refused ? '，記下這件不能賣，之後不再挑，改掛下一件' : ''}`);
+        if (refused) {
+          rememberUnsellableEquipment(equipment.id, equipment.name);
+          refusedNames.add(String(equipment.name || '').trim());
+        }
+        transferLog(`缺裝備：「${equipment.name}」掛單失敗（${error.message}）${refused ? '，記下這件和同名的都不能賣，之後不再挑，改掛下一件' : ''}`);
       }
       await wait(randomGap(800, 1600));
     }
