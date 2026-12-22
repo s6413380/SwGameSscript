@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         愛吉吉
 // @namespace    local.auto-clicker
-// @version      7.52
+// @version      7.53
 // @description  原地狩獵，可輔助移動到目標關卡（含子區域與地形切換）；可鍛造；體力與血條低時輔助用道具補給；統計戰鬥傷害、治療、控制、擊殺
 // @match        https://myteam.swordgale.online/*
 // @grant        none
@@ -4685,6 +4685,8 @@
   // 買方：不等它（換裝流程照常走，暫停、去別關都照設定），買到就讓換裝重找
   function requestEquipmentSupply(settings, need) {
     if (!settings.equipBuyEnabled || !need || !need.part) return null;
+    // 只幫狩獵隊伍裡的角色買；隊伍還沒讀到就先不買，免得買給沒上場的
+    if (!state.huntTeamIds.includes(need.heroId)) return null;
     const key = `${need.heroId}|${need.part.id}`;
     // 同一個部位正在買（例如快用完先買的那次還沒好）：等那一次的結果
     if (equipSupply.busy) return equipSupply.pendingKey === key ? equipSupply.pending : null;
@@ -4752,7 +4754,10 @@
     const count = Math.min(EQUIP_SUPPLY_MAX_COUNT, Math.max(1, Math.floor(Number(settings.equipBuyCount) || 4)), Math.floor((Number(profile.money) || 0) / price));
     if (count < 1) throw new Error(`錢不夠（一件 $${price.toLocaleString()}，只有 $${Number(profile.money).toLocaleString()}）`);
     const spec = { ...equipSupplySpec(settings, need), count };
-    if (!spec.types.length) throw new Error('不知道要哪一類裝備');
+    if (!spec.types.length) {
+      const who = state.heroStats.get(need.heroId);
+      throw new Error(`不知道 ${who ? who.name : need.heroId} 的${need.part.name}要哪一類裝備（換裝分頁這個角色的個別設定，勾的種類跟持法對不上）`);
+    }
     const token = strongTransferToken();
     const request = { id: `eq-${myId}-${Date.now()}`, from: myId, to: sellerId, amount: price, mine: JSON.stringify(spec), token };
     await postTransferEvent(settings, request, EQUIP_SUPPLY_EVENT);
@@ -8132,6 +8137,8 @@
     for (const heroId of equipHeroIds(settings)) {
       const plan = equipHeroPlan(settings, heroId);
       if (!plan || !plan.fill || !state.heroStats.has(heroId) || heroResting(heroId)) continue;
+      // 只補出戰的：沒上場的不用穿滿（隊伍還沒讀到時照舊）
+      if (state.huntTeamIds.length && !state.huntTeamIds.includes(heroId)) continue;
       for (const part of EQUIP_PARTS) {
         if (!plan.parts[part.id].on || state.equipApiSkipped.has(fillKey(heroId, part))) continue;
         const worn = state.equipments.filter((equipment) => equipment.equipped === heroId && part.types.includes(equipment.type)).length;
