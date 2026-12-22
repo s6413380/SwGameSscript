@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         愛吉吉
 // @namespace    local.auto-clicker
-// @version      7.48
+// @version      7.49
 // @description  原地狩獵，可輔助移動到目標關卡（含子區域與地形切換）；可鍛造；體力與血條低時輔助用道具補給；統計戰鬥傷害、治療、控制、擊殺
 // @match        https://myteam.swordgale.online/*
 // @grant        none
@@ -4737,7 +4737,7 @@
     const hero = state.heroStats.get(need.heroId);
     equipSupplyLog(`${hero ? hero.name : need.heroId} 缺${spec.types.join('／')}，已請帳號 ${sellerId} 掛 ${count} 件（每件 $${price.toLocaleString()}），等對方回覆`);
     const answer = await waitCloudEvent(settings, request.id, ['equipListed', 'equipNone'], EQUIP_SUPPLY_ANSWER_MILLISECONDS);
-    if (!answer) throw new Error(`帳號 ${sellerId} 沒回應（有開分頁、勾「當賣方」、密語一樣嗎？）`);
+    if (!answer) throw new Error(`帳號 ${sellerId} 3 分鐘內沒回應（有開分頁、勾「當賣方」、密語一樣嗎？）`);
     if (answer.event === 'equipNone') throw new Error(`帳號 ${sellerId} 沒有符合的閒置裝備`);
     let tradeIds = [];
     try {
@@ -4752,30 +4752,36 @@
     if (need.worn) state.equipApiSkipped.delete(need.worn.id);
     state.equipApiSkipped.delete(fillKey(need.heroId, need.part));
     refreshGameView([['profile'], ['market'], ['equipments']]);
-    if (!bought.length) throw new Error('對方說掛好了，但市場上找不到（可能被別人買走或還沒更新）');
+    if (!bought.length) throw new Error(`對方說掛好了 ${tradeIds.length} 件，但 90 秒內市場上找不到（可能被別人買走或還沒更新）`);
     equipSupplyLog(`買到 ${bought.length} 件：${bought.join('、')}，換裝會重找`);
     showToast(`缺裝備：從帳號 ${sellerId} 買到 ${bought.length} 件`);
     return bought.length;
   }
 
-  // 只買這三樣都對的：賣方加密傳回的掛單編號、賣家 id（遊戲伺服器給的，別人改不了）、約定的價格；
-  // 掛單帶了裝備欄位就再照條件核一次
+  // 只買賣家 id（遊戲伺服器給的，別人改不了）和約定價格都對的；賣方傳回的掛單編號優先，
+  // 編號對不上（市場清單的 id 跟自己掛單清單的不一樣）時，同一個賣家同價格的也是自己帳號掛的，照樣買。
+  // 條件賣方挑的時候已經核過，市場清單的欄位不一定齊（例如沒有耐久），這裡只核種類
   async function buySuppliedEquipments({ tradeIds, sellerId, price, count, spec }) {
-    const wanted = new Set(tradeIds);
+    const wanted = new Set(tradeIds.map(String));
     const deadline = Date.now() + EQUIP_SUPPLY_BUY_MILLISECONDS;
     const done = new Set();
     const bought = [];
+    let reported = false;
+    let idsMatched = false;
     while (Date.now() < deadline && bought.length < count) {
       const trades = (await requestGameApi('/api/trades?type=equipments')).equipments || [];
-      const mine = trades.filter(
-        (trade) =>
-          wanted.has(trade.id) &&
-          Number(trade.sellerId) === sellerId &&
-          Number(trade.price) === price &&
-          !done.has(trade.id) &&
-          (!trade.type || matchesEquipSpec(spec, trade))
-      );
+      const fromSeller = trades.filter((trade) => Number(trade.sellerId) === sellerId);
+      const priced = fromSeller.filter((trade) => Number(trade.price) === price && !done.has(String(trade.id)) && (!trade.type || spec.types.includes(trade.type)));
+      const listed = priced.filter((trade) => wanted.has(String(trade.id)));
+      if (listed.length) idsMatched = true;
+      // 編號對得上過，就只買那幾張單，不再拿同價的其他單湊數
+      const mine = idsMatched ? listed : priced;
+      if (!mine.length && !bought.length && !reported) {
+        reported = true;
+        equipSupplyLog(`市場上看到 ${trades.length} 筆裝備，帳號 ${sellerId} 的 ${fromSeller.length} 筆，其中價格 $${price.toLocaleString()} 的 ${fromSeller.filter((trade) => Number(trade.price) === price).length} 筆，先等一下再看`);
+      }
       for (const trade of mine.slice(0, count - bought.length)) {
+        done.add(String(trade.id));
         done.add(trade.id);
         try {
           await requestGameApi(`/api/trades/${trade.id}/buy`, { method: 'POST' });
