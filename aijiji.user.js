@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         愛吉吉
 // @namespace    local.auto-clicker
-// @version      7.51
+// @version      7.52
 // @description  原地狩獵，可輔助移動到目標關卡（含子區域與地形切換）；可鍛造；體力與血條低時輔助用道具補給；統計戰鬥傷害、治療、控制、擊殺
 // @match        https://myteam.swordgale.online/*
 // @grant        none
@@ -4511,6 +4511,7 @@
   const EQUIP_SUPPLY_LISTED_MILLISECONDS = 5 * 60000;
   const EQUIP_SUPPLY_BUY_MILLISECONDS = 90000;
   const EQUIP_SUPPLY_COOLDOWN_MILLISECONDS = 15 * 60000;
+  const EQUIP_SUPPLY_SPARE_PICKS = 4;
   const equipSupply = { busy: false, lastAt: new Map(), pending: null, pendingKey: '', pausedMessage: '', spareCheckedAt: 0 };
 
   // 跟換裝挑裝備的條件一樣：個別設定的部位條件優先，沒設才用共用的「用條件挑」或勾選清單
@@ -4571,11 +4572,24 @@
     return required.reduce((sum, stat) => sum + ((Number(equipment[stat]) || 0) - limits[stat].min) / limits[stat].min, 0);
   }
 
+  // 有些裝備本身不能交易（例如活動送的），清單上看不出來，掛一次被拒就記住，之後不再挑
+  const UNSELLABLE_EQUIPMENT_KEY = 'aijijiUnsellableEquipments';
+  function unsellableEquipmentIds() {
+    return new Set(readJsonStorage(UNSELLABLE_EQUIPMENT_KEY, []).map(Number));
+  }
+
+  function rememberUnsellableEquipment(equipmentId) {
+    const ids = unsellableEquipmentIds();
+    ids.add(Number(equipmentId));
+    writeJsonStorage(UNSELLABLE_EQUIPMENT_KEY, [...ids].slice(-500));
+  }
+
   function pickSupplyEquipments(spec, equipments, count) {
     const locked = lockedEquipmentIds();
     const kept = noAutoEquipIds();
+    const unsellable = unsellableEquipmentIds();
     return equipments
-      .filter((equipment) => equipment.equipped === null && equipment.state === 0 && !locked.has(Number(equipment.id)) && !kept.has(Number(equipment.id)) && matchesEquipSpec(spec, equipment))
+      .filter((equipment) => equipment.equipped === null && equipment.state === 0 && !locked.has(Number(equipment.id)) && !kept.has(Number(equipment.id)) && !unsellable.has(Number(equipment.id)) && matchesEquipSpec(spec, equipment))
       .sort((first, second) => equipSupplyDistance(spec, first) - equipSupplyDistance(spec, second) || (Number(second.dur) || 0) - (Number(first.dur) || 0))
       .slice(0, count);
   }
@@ -4608,7 +4622,8 @@
     const price = Math.floor(Number(request.amount) || 0);
     if (price < 1) return;
     await refreshEquipments();
-    const picks = pickSupplyEquipments(spec, state.equipments, count);
+    // 多挑幾件備用：前面的掛不上（不能交易）就換下一件，湊滿要的件數
+    const picks = pickSupplyEquipments(spec, state.equipments, count + EQUIP_SUPPLY_SPARE_PICKS);
     if (!picks.length) {
       transferLog(`缺裝備：帳號 ${request.from} 要 ${spec.types.join('／')}，閒置裝備裡沒有符合的（鎖定、保留的不算）`);
       await postTransferEvent(settings, { ...request, amount: 0, mine: '' }, 'equipNone').catch(() => {});
@@ -4616,7 +4631,9 @@
     }
     const before = new Set((await ownEquipmentTrades()).map((trade) => trade.id));
     let listed = 0;
+    const listedEquipments = [];
     for (const equipment of picks) {
+      if (listed >= count) break;
       try {
         await requestGameApi(`${EQUIPMENTS_API}/${equipment.id}/sell`, {
           method: 'POST',
@@ -4624,8 +4641,11 @@
           body: JSON.stringify({ price, message: equipSellMessage(settings) }),
         });
         listed += 1;
+        listedEquipments.push(equipment);
       } catch (error) {
-        transferLog(`缺裝備：「${equipment.name}」掛單失敗（${error.message}）`);
+        const refused = /無此裝備|不是閒置|不可交易|不能交易/.test(error.message);
+        if (refused) rememberUnsellableEquipment(equipment.id);
+        transferLog(`缺裝備：「${equipment.name}」掛單失敗（${error.message}）${refused ? '，記下這件不能賣，之後不再挑，改掛下一件' : ''}`);
       }
       await wait(randomGap(800, 1600));
     }
@@ -4639,7 +4659,7 @@
       await wait(1500);
     }
     await postTransferEvent(settings, { ...request, amount: tradeIds.length, mine: JSON.stringify(tradeIds) }, tradeIds.length ? 'equipListed' : 'equipNone').catch(() => {});
-    transferLog(`缺裝備：幫帳號 ${request.from} 掛了 ${listed} 件 ${spec.types.join('／')}（每件 $${price.toLocaleString()}）：${picks.map((equipment) => equipment.name).join('、')}`);
+    transferLog(`缺裝備：幫帳號 ${request.from} 掛了 ${listed} 件 ${spec.types.join('／')}（每件 $${price.toLocaleString()}）：${listedEquipments.map((equipment) => equipment.name).join('、') || '無'}`);
     if (listed) backgroundTimer.setTimeout(() => cancelLeftoverEquipments(tradeIds), EQUIP_SUPPLY_LISTED_MILLISECONDS);
   }
 
