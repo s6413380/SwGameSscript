@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         愛吉吉
 // @namespace    local.auto-clicker
-// @version      7.54
+// @version      7.55
 // @description  原地狩獵，可輔助移動到目標關卡（含子區域與地形切換）；可鍛造；體力與血條低時輔助用道具補給；統計戰鬥傷害、治療、控制、擊殺
 // @match        https://myteam.swordgale.online/*
 // @grant        none
@@ -4606,8 +4606,11 @@
     return choices[Math.floor(Math.random() * choices.length)].slice(0, 50);
   }
 
+  // 自己的掛單清單回應格式沒實際看過，幾種可能都接
   async function ownEquipmentTrades() {
-    return (await requestGameApi('/api/trades?type=equipments&own=true')).equipments || [];
+    const data = await requestGameApi('/api/trades?type=equipments&own=true');
+    if (Array.isArray(data)) return data;
+    return (data && (data.equipments || data.trades)) || [];
   }
 
   async function supplyEquipmentRequest(settings, request) {
@@ -4658,7 +4661,12 @@
       if (tradeIds.length >= listed) break;
       await wait(1500);
     }
-    await postTransferEvent(settings, { ...request, amount: tradeIds.length, mine: JSON.stringify(tradeIds) }, tradeIds.length ? 'equipListed' : 'equipNone').catch(() => {});
+    // 掛上了但自己的掛單清單讀不到新單：還是回「掛好了」（編號給空的），買方改認賣家＋價格＋種類
+    if (listed && !tradeIds.length) {
+      const own = await ownEquipmentTrades().catch(() => []);
+      transferLog(`缺裝備：掛了 ${listed} 件，但自己的掛單清單讀到 ${own.length} 筆、對不到新掛的（欄位：${Object.keys(own[0] || {}).slice(0, 12).join(',') || '無'}），請對方照賣家和價格買`);
+    }
+    await postTransferEvent(settings, { ...request, amount: listed, mine: JSON.stringify(tradeIds) }, listed ? 'equipListed' : 'equipNone').catch(() => {});
     transferLog(`缺裝備：幫帳號 ${request.from} 掛了 ${listed} 件 ${spec.types.join('／')}（每件 $${price.toLocaleString()}）：${listedEquipments.map((equipment) => equipment.name).join('、') || '無'}`);
     if (listed) backgroundTimer.setTimeout(() => cancelLeftoverEquipments(tradeIds), EQUIP_SUPPLY_LISTED_MILLISECONDS);
   }
@@ -4772,7 +4780,8 @@
     } catch {
       tradeIds = [];
     }
-    if (!Array.isArray(tradeIds) || !tradeIds.length) throw new Error(`帳號 ${sellerId} 說掛好了，但沒傳掛單編號（對方插件要更新到 7.46 以上）`);
+    // 編號是空的（賣方讀不到自己的掛單清單）也照買：buySuppliedEquipments 會改認賣家＋價格＋種類
+    if (!Array.isArray(tradeIds)) tradeIds = [];
     const bought = await buySuppliedEquipments({ tradeIds, sellerId, price, count, spec });
     state.equipmentsAt = 0;
     await refreshEquipments().catch(() => {});
