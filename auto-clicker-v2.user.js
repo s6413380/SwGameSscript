@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         愛吉吉
 // @namespace    local.auto-clicker
-// @version      7.50
+// @version      7.51
 // @description  原地狩獵，可輔助移動到目標關卡（含子區域與地形切換）；可鍛造；體力與血條低時輔助用道具補給；統計戰鬥傷害、治療、控制、擊殺
 // @match        https://myteam.swordgale.online/*
 // @grant        none
@@ -4699,9 +4699,11 @@
 
   // 備品快用完就先買：每 2 分鐘看一次身上每件監看的裝備還有幾件能換
   const EQUIP_SPARE_CHECK_MILLISECONDS = 120000;
-  function checkEquipSpares(settings) {
+  // manual：手動打怪的被動換裝打完一場時看（插件沒在打怪）
+  function checkEquipSpares(settings, { manual = false } = {}) {
     const limit = Math.floor(Number(settings.equipBuySpareBelow) || 0);
-    if (!settings.equipBuyEnabled || limit < 1 || !settings.equipApiEnabled || !state.running || state.forgeMode || equipSupply.busy) return;
+    if (!settings.equipBuyEnabled || limit < 1 || !settings.equipApiEnabled || equipSupply.busy) return;
+    if (manual ? !settings.manualEquipEnabled : !state.running || state.forgeMode) return;
     if (Date.now() - equipSupply.spareCheckedAt < EQUIP_SPARE_CHECK_MILLISECONDS || !state.equipments.length) return;
     equipSupply.spareCheckedAt = Date.now();
     const blocked = autoEquipBlockedIds(settings);
@@ -7408,6 +7410,7 @@
       await refreshEquipments().catch(() => {});
     }
     if (scriptHunting()) return;
+    checkEquipSpares(settings, { manual: true });
     const options = { isCancelled: scriptHunting, manual: true };
     const runUntilDone = (start) => Promise.race([new Promise((resolve) => start(resolve).catch(resolve)), wait(90000)]);
     const extra = findExtraWeapon(settings);
@@ -8203,6 +8206,16 @@
         supply.then((bought) => {
           if (bought || waitingRunId !== state.runId || !state.running) return;
           noReplacementFallback(readSettingsFromPanel(), { who, reason, detail, manual: false, later: true });
+        });
+        finish();
+        return;
+      }
+      if (supply && manual) {
+        // 被動換裝也一樣：買的這幾分鐘先不退組，買不到才照設定；中途開了插件打怪就交給打怪那邊
+        setStatus(`${who}：沒有可替換的，正在跟自己的帳號買，先不退組`);
+        supply.then((bought) => {
+          if (bought || scriptHuntingActive()) return;
+          noReplacementFallback(readSettingsFromPanel(), { who, reason, detail, manual: true, later: true });
         });
         finish();
         return;
