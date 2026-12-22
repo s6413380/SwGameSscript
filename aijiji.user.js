@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         愛吉吉
 // @namespace    local.auto-clicker
-// @version      7.53
+// @version      7.54
 // @description  原地狩獵，可輔助移動到目標關卡（含子區域與地形切換）；可鍛造；體力與血條低時輔助用道具補給；統計戰鬥傷害、治療、控制、擊殺
 // @match        https://myteam.swordgale.online/*
 // @grant        none
@@ -5524,6 +5524,17 @@
   }
 
   // 讀到的雲端列換成原本的欄位排法：有密語就只留解得開的（明碼的也不要），沒密語就只留明碼的
+  // 有加密列但一筆都解不開：多半是兩邊密語不一樣（10 分鐘最多提醒一次）
+  async function noteUnreadableTransfers(settings, rows) {
+    const secret = String(settings.transferSecret || '');
+    const encrypted = (rows || []).filter((row) => Array.isArray(row) && String(row[7]) === TRANSFER_ENCRYPTED_EVENT);
+    if (!secret || !encrypted.length || Date.now() - (transferCloud.unreadableNotedAt || 0) < 10 * 60000) return;
+    const opened = await Promise.all(encrypted.map((row) => decryptTransferCell(secret, row[5])));
+    if (opened.some(Boolean)) return;
+    transferCloud.unreadableNotedAt = Date.now();
+    transferLog(`雲端轉移：雲端上有 ${encrypted.length} 筆加密資料這個帳號解不開，如果是自己另一個帳號送的，兩邊「雲端密語」不一樣`);
+  }
+
   async function readableTransferRows(settings, rows) {
     const secret = String(settings.transferSecret || '');
     const result = [];
@@ -5561,17 +5572,25 @@
     if (!result.added || result.added.transfers === undefined) throw new Error('雲端試算表是舊版，沒有轉帳分頁（要更新 Apps Script 並重新部署）');
   }
 
+  // 上一輪卡太久（遊戲或雲端請求沒回）就當它死了，不然之後永遠不再看雲端
+  const TRANSFER_CLOUD_BUSY_LIMIT_MILLISECONDS = 6 * 60000;
   async function checkCloudTransfers(settings) {
-    if (tabShutDown || !(settings.transferCloudEnabled || settings.equipSellEnabled) || transferCloud.busy) return;
+    if (tabShutDown || !(settings.transferCloudEnabled || settings.equipSellEnabled)) return;
+    if (transferCloud.busy && Date.now() - transferCloud.checkedAt < TRANSFER_CLOUD_BUSY_LIMIT_MILLISECONDS) return;
+    if (transferCloud.busy) transferLog('雲端轉移：上一輪檢查卡住超過 6 分鐘，已重新開始看雲端');
     if (Date.now() - transferCloud.checkedAt < TRANSFER_CLOUD_POLL_MILLISECONDS) return;
     transferCloud.checkedAt = Date.now();
     transferCloud.busy = true;
+    const round = (transferCloud.round = (transferCloud.round || 0) + 1);
     try {
       const url = cloudUrlOf(settings);
       if (!transferCloud.accountId) transferCloud.accountId = Number((await requestGameApi(PROFILE_API, { background: true })).id);
       const page = await cloudRequest(`${url}?only=transfers&after_transfers=${transferCloud.row}`);
       if (!page.transfers) return;
       transferCloud.row = page.transfers.next;
+      transferCloud.failures = 0;
+      transferCloud.lastOkAt = Date.now();
+      noteUnreadableTransfers(settings, page.transfers.rows);
       const events = (await readableTransferRows(settings, page.transfers.rows)).map(([, id, from, to, amount, mine, token, eventName, at, contributor]) => ({
         id: String(id), from: Number(from), to: Number(to), amount: Number(amount), mine: String(mine), token: String(token), event: String(eventName), at: Number(at),
         contributor: String(contributor || ''),
@@ -5586,6 +5605,13 @@
           !handled.has(item.id) &&
           Date.now() - item.at < (item.event === 'heroRequest' ? TRANSFER_CLOUD_HERO_ACCEPT_MILLISECONDS : TRANSFER_CLOUD_EXPIRE_MILLISECONDS)
       );
+      events
+        .filter((item) => item.event === 'equipRequest' && item.to === transferCloud.accountId && Date.now() - item.at < 30 * 60000 && !closed.has(item.id) && !handled.has(item.id) && !requests.includes(item))
+        .forEach((item) => {
+          handled.add(item.id);
+          transferLog(`缺裝備：看到帳號 ${item.from} 的購買請求，但已經是 ${Math.round((Date.now() - item.at) / 1000)} 秒前的，對方早就不等了，略過`);
+        });
+      writeJsonStorage(TRANSFER_HANDLED_KEY, [...handled].slice(-200));
       for (const request of requests) {
         handled.add(request.id);
         writeJsonStorage(TRANSFER_HANDLED_KEY, [...handled].slice(-200));
@@ -5609,10 +5635,12 @@
           await postTransferEvent(settings, request, 'failed').catch(() => {});
         }
       }
-    } catch {
-      // 雲端偶爾連不上，下次再看
+    } catch (error) {
+      // 雲端偶爾連不上，下次再看；連續失敗才記一筆，免得洗版
+      transferCloud.failures = (transferCloud.failures || 0) + 1;
+      if (transferCloud.failures === 5) transferLog(`雲端轉移：連續 5 次看不到雲端（${error.message}），會繼續重試`);
     } finally {
-      transferCloud.busy = false;
+      if (transferCloud.round === round) transferCloud.busy = false;
     }
   }
 
@@ -25467,7 +25495,22 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     return added;
   }
 
+  // Apps Script 偶爾整個卡住不回；沒逾時的話等它的流程（例如賣方看雲端）會永遠卡在「忙碌中」
+  const CLOUD_REQUEST_TIMEOUT_MILLISECONDS = 45000;
   async function cloudRequest(url, options = {}) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), CLOUD_REQUEST_TIMEOUT_MILLISECONDS);
+    try {
+      return await cloudRequestOnce(url, { ...options, signal: controller.signal });
+    } catch (error) {
+      if (error.name === 'AbortError') throw new Error('雲端 45 秒沒回應');
+      throw error;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  async function cloudRequestOnce(url, options) {
     // 字串 body 預設是 text/plain，瀏覽器不會先送 OPTIONS，Apps Script 也不支援 OPTIONS
     const response = await window.fetch(url, { ...options, cache: 'no-store', redirect: 'follow' });
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
