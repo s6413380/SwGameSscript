@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         愛吉吉
 // @namespace    local.auto-clicker
-// @version      7.63
+// @version      7.64
 // @description  原地狩獵，可輔助移動到目標關卡（含子區域與地形切換）；可鍛造；體力與血條低時輔助用道具補給；統計戰鬥傷害、治療、控制、擊殺
 // @match        https://myteam.swordgale.online/*
 // @grant        none
@@ -22379,6 +22379,7 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
   // 做好的數值換成普通品質後，跟這個角色用這個配方做過最好的比（重量越輕越好），就是自己的「基準比」
   const NAME_TEST_KEY = 'aijijiNameTest';
   const NAME_TEST_RETRY_LIMIT = 3;
+  const NAME_TEST_STATE_RETRY_LIMIT = 10;
   const nameTestRunner = { running: false, runId: 0, timerId: null, failures: 0, status: '' };
 
   function loadNameTest() {
@@ -23787,6 +23788,7 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     nameTestRunner.everStarted = true;
     nameTestRunner.runId++;
     nameTestRunner.failures = 0;
+    nameTestRunner.stateErrors = 0;
     nameTestLog('開始測名');
     writeJsonStorage(NAME_TEST_ALIVE_KEY, { tab: tabKey, until: Date.now() + 120000 });
     nameTestTick();
@@ -23836,8 +23838,7 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
       for (const heroId of heroIds) {
         const hero = heroes.find((candidate) => candidate.id === heroId);
         if (!hero || hero.actionState !== 5) continue;
-        const doneAt = Date.parse(hero.actionCompleteTime);
-        if (!hero.canComplete && !(Number.isFinite(doneAt) && doneAt <= Date.now())) continue;
+        if (!canCompleteNow(hero, Date.now())) continue;
         const completed = await requestGameApi(`${HEROES_API}/${hero.id}/completeForge`, { method: 'POST' });
         if (cancelled()) return;
         syncGameCompleteForge(completed, hero.id);
@@ -23930,6 +23931,7 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
         fresh.testTimes = { ...testTimes, [entry]: [...(testTimes[entry] || []), Date.now()] };
         saveNameTest(fresh);
         nameTestRunner.failures = 0;
+        nameTestRunner.stateErrors = 0;
         nameTestLog(`${hero.name} 在鍛造坊 ${freeShop} 開始做${nameTestTargets(config).length > 1 ? target.type : ''}「${name}」${summary}`);
       }
       if (startedAny) {
@@ -23955,6 +23957,13 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
       if (error.captchaRequired) {
         stopNameTest('伺服器要求活人驗證，驗證完再按「開始測名」');
         alertUser('測名：伺服器要求活人驗證，已停止', { paused: true });
+        return;
+      }
+      // 角色剛好被別的分頁、手動或收爐搶先動了：重讀角色就好，不算失敗；一直這樣才當成真的錯
+      if (error.status === 400 && /英雄狀態錯誤/.test(error.message) && (nameTestRunner.stateErrors || 0) < NAME_TEST_STATE_RETRY_LIMIT) {
+        nameTestRunner.stateErrors = (nameTestRunner.stateErrors || 0) + 1;
+        nameTestLog('角色狀態剛好變了（可能別的分頁或手動在用），重新讀角色再試');
+        scheduleNameTest(randomGap(10000, 20000));
         return;
       }
       if ((error.transient || error.status) && nameTestRunner.failures < NAME_TEST_RETRY_LIMIT) {
@@ -24021,9 +24030,15 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     return hero;
   }
 
+  // 別的分頁在測名：過了它說好的時間 5 分鐘還沒更新，當作那個分頁關掉了
+  function nameTestRunningElsewhere() {
+    const alive = readJsonStorage(NAME_TEST_ALIVE_KEY, null);
+    return Boolean(alive && alive.tab !== tabKey && Date.now() < (alive.until || 0) + 5 * 60000);
+  }
+
   function forgeTestingHeroIds() {
     return [
-      ...(nameTestRunner.running ? nameTestHeroIds(loadNameTest()) : []),
+      ...(nameTestRunner.running || nameTestRunningElsewhere() ? nameTestHeroIds(loadNameTest()) : []),
       alloyTestRunner.running ? Number(loadAlloyTest().heroId) : 0,
       recipeLabRunner.running ? Number(loadRecipeLab().heroId) : 0,
     ].filter(Boolean);
