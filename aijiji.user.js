@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         愛吉吉
 // @namespace    local.auto-clicker
-// @version      7.64
+// @version      7.65
 // @description  原地狩獵，可輔助移動到目標關卡（含子區域與地形切換）；可鍛造；體力與血條低時輔助用道具補給；統計戰鬥傷害、治療、控制、擊殺
 // @match        https://myteam.swordgale.online/*
 // @grant        none
@@ -4517,6 +4517,8 @@
   const EQUIP_SUPPLY_MAX_COUNT = 8;
   // 賣方每 30 秒看一次雲端，等它回「掛好了」最多這麼久；掛上去的單這麼久沒被買走就撤回
   const EQUIP_SUPPLY_ANSWER_MILLISECONDS = 3 * 60000;
+  // 賣方回「收到了」之後再等它掛好：掛 4 件加上低調模式、多開輪流的間隔，實際看過要 2 分多鐘
+  const EQUIP_SUPPLY_LISTING_WAIT_MILLISECONDS = 5 * 60000;
   const EQUIP_SUPPLY_LISTED_MILLISECONDS = 5 * 60000;
   const EQUIP_SUPPLY_BUY_MILLISECONDS = 90000;
   const EQUIP_SUPPLY_COOLDOWN_MILLISECONDS = 15 * 60000;
@@ -4683,6 +4685,7 @@
     const wantCount = Math.max(1, Math.min(EQUIP_SUPPLY_MAX_COUNT, Number(spec.count) || 1));
     const agreedPrice = Math.floor(Number(request.amount) || 0);
     if (agreedPrice < 1) return;
+    postTransferEvent(settings, { ...request, amount: 0, mine: '' }, 'equipAck').catch(() => {});
     const existing = await sellerEquipmentTrades().catch(() => []);
     // 遊戲同時最多掛 8 張：前一個帳號的單還掛著就只掛剩下的空位
     const slots = EQUIP_SELL_LISTING_LIMIT - existing.length;
@@ -4744,7 +4747,9 @@
       const own = await ownEquipmentTrades().catch(() => []);
       transferLog(`缺裝備：掛了 ${listed} 件，但自己的掛單清單讀到 ${own.length} 筆、對不到新掛的（欄位：${Object.keys(own[0] || {}).slice(0, 12).join(',') || '無'}），請對方照賣家和價格買`);
     }
-    await postTransferEvent(settings, { ...request, amount: listed, mine: JSON.stringify({ ids: tradeIds, price }) }, listed ? 'equipListed' : 'equipNone').catch(() => {});
+    await postTransferEvent(settings, { ...request, amount: listed, mine: JSON.stringify({ ids: tradeIds, price }) }, listed ? 'equipListed' : 'equipNone').catch((error) =>
+      transferLog(`缺裝備：掛好了但回覆送不上雲端（${error.message}），對方可能收不到`)
+    );
     transferLog(`缺裝備：幫帳號 ${request.from} 掛了 ${listed} 件 ${spec.types.join('／')}（每件 $${price.toLocaleString()}）：${listedEquipments.map((equipment) => equipment.name).join('、') || '無'}`);
     if (listed) backgroundTimer.setTimeout(() => cancelLeftoverEquipments(tradeIds, price), EQUIP_SUPPLY_LISTED_MILLISECONDS);
   }
@@ -4850,8 +4855,13 @@
     await postTransferEvent(settings, request, EQUIP_SUPPLY_EVENT);
     const hero = state.heroStats.get(need.heroId);
     equipSupplyLog(`${hero ? hero.name : need.heroId} 缺${spec.types.join('／')}，已請帳號 ${sellerId} 掛 ${count} 件（每件 $${price.toLocaleString()}），等對方回覆`);
-    const answer = await waitCloudEvent(settings, request.id, ['equipListed', 'equipNone'], EQUIP_SUPPLY_ANSWER_MILLISECONDS);
+    let answer = await waitCloudEvent(settings, request.id, ['equipListed', 'equipNone', 'equipAck'], EQUIP_SUPPLY_ANSWER_MILLISECONDS);
     if (!answer) throw new Error(`帳號 ${sellerId} 3 分鐘內沒回應（有開分頁、勾「當賣方」、密語一樣嗎？）`);
+    if (answer.event === 'equipAck') {
+      equipSupplyLog(`帳號 ${sellerId} 收到了，正在掛單`);
+      answer = await waitCloudEvent(settings, request.id, ['equipListed', 'equipNone'], EQUIP_SUPPLY_LISTING_WAIT_MILLISECONDS);
+      if (!answer) throw new Error(`帳號 ${sellerId} 收到了，但 ${EQUIP_SUPPLY_LISTING_WAIT_MILLISECONDS / 60000} 分鐘內沒掛好（掛上的過 5 分鐘會自己撤回）`);
+    }
     if (answer.event === 'equipNone') {
       throw new Error(answer.note === 'full' ? `帳號 ${sellerId} 的掛單已經滿 ${EQUIP_SELL_LISTING_LIMIT} 張（可能正在給另一個帳號），等一下再買` : `帳號 ${sellerId} 沒有符合的閒置裝備`);
     }
@@ -5817,7 +5827,8 @@
       try {
         const page = await cloudRequest(`${cloudUrlOf(settings)}?only=transfers&after_transfers=-100`);
         const rows = await readableTransferRows(settings, (page.transfers && page.transfers.rows) || []);
-        const row = rows.find(([, id, , , , , , eventName]) => String(id) === transferId && eventNames.includes(String(eventName)));
+        const mine = rows.filter(([, id]) => String(id) === transferId);
+        const row = eventNames.map((name) => mine.find((candidate) => String(candidate[7]) === name)).find(Boolean);
         if (row) return { event: String(row[7]), note: String(row[5]) };
       } catch {
         // 雲端偶爾連不上，繼續等
