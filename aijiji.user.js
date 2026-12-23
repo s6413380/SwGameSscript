@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         愛吉吉
 // @namespace    local.auto-clicker
-// @version      7.59
+// @version      7.63
 // @description  原地狩獵，可輔助移動到目標關卡（含子區域與地形切換）；可鍛造；體力與血條低時輔助用道具補給；統計戰鬥傷害、治療、控制、擊殺
 // @match        https://myteam.swordgale.online/*
 // @grant        none
@@ -112,6 +112,11 @@
   })();
 
   const STORAGE_KEY = 'aijijiSettings';
+  // 遊戲的裝備／物品顏色標籤（equipment.color），顏色跟遊戲背包左邊那條色條一樣
+  const EQUIP_TAG_COLORS = [
+    ['red', '紅', '#ef4444'], ['orange', '橙', '#fb923c'], ['yellow', '黃', '#facc15'], ['green', '綠', '#10b981'],
+    ['blue', '藍', '#0ea5e9'], ['purple', '紫', '#8b5cf6'], ['gray', '灰', '#a8a29e'],
+  ];
   const V1_STORAGE_KEY = 'autoClickerSettings';
 
   // 統計版也會讀的鍵改成 aijiji 開頭（設定、抽卡、刮刮樂、成長、鍛造、雲端紀錄），舊名稱的資料第一次開時搬過來
@@ -529,6 +534,7 @@
     equipApiMinDurability: 10,
     // 有這些附魔的裝備自動換裝不拿來穿（爆炸會炸到自己人）
     equipApiAvoidEnchants: '爆炸',
+    equipProtectColors: '',
     equipDurabilityRules: '',
     equipApiSameName: false,
     equipSwapMismatchEnabled: false,
@@ -1547,6 +1553,8 @@
         <div data-equip-mode="api">
           <div class="row">耐久低於 ${numberInput('equipApiMinDurability', 'min="0"')} 就換</div>
           <div class="row">不穿附魔<input data-field="equipApiAvoidEnchants" placeholder="爆炸、毒（留空＝都可以穿）" style="flex:1;min-width:0"></div>
+          <div class="row" style="flex-wrap:wrap;gap:2px 8px">不換不賣的標籤<input data-field="equipProtectColors" type="hidden">${EQUIP_TAG_COLORS.map(([color, label, hex]) => `<label style="display:inline-block;margin:0;white-space:nowrap"><input type="checkbox" data-protect-color="${color}" style="width:auto;flex:none"> <span style="color:${hex}">■</span>${label}</label>`).join('')}</div>
+          <div class="hint">遊戲背包貼了勾選顏色標籤的裝備：輔助換裝不會換上、缺裝備供裝不會拿去掛單，在遊戲按販賣、鍊金（含批次回收）也會擋下</div>
           <div class="row">個別裝備<input data-field="equipDurabilityRules" placeholder="項鍊=3、短刀=5、某某之劍=2" style="flex:1;min-width:0"></div>
           <div class="hint">本身耐久就低的裝備另外設門檻：類型或裝備名稱=耐久，「、」分隔；名稱寫一部分就對得到，名稱比類型優先。有寫到的裝備不管角色個別設定，都照這裡的換</div>
           <label class="row"><input data-field="equipApiSameName" type="checkbox" style="flex:none;width:auto"> 只換同名裝備（不勾＝同類型都可以）</label>
@@ -2902,6 +2910,7 @@
     renderCardRules();
     renderGradeChecks();
     renderRecycleNames();
+    syncProtectColorChecks(settings);
   }
 
   // 下拉選單的選項是之後才填的（例如區域表），先放一個同名選項，值才不會被丟掉
@@ -4609,9 +4618,11 @@
     const kept = noAutoEquipIds();
     const unsellable = unsellableEquipmentIds();
     const unsellableNames = unsellableEquipmentNames();
+    const settings = readSettingsFromPanel();
     return equipments
       .filter(
         (equipment) =>
+          !isColorProtected(settings, equipment) &&
           equipment.equipped === null &&
           equipment.state === 0 &&
           !locked.has(Number(equipment.id)) &&
@@ -6723,7 +6734,12 @@
     // 所有腳本自己送的請求都經過這裡：副帳號登入中一律不送，漏停的功能也碰不到副帳號
     if (accountGuard.paused) throw new Error(`副帳號「${accountGuard.name}」登入中，腳本暫停`);
     const token = currentGameToken();
-    if (!token) throw new Error('還沒取得 token，請在遊戲裡點一下任一分頁再試');
+    if (!token) {
+      // 切帳號登出、登入的空檔：當成暫時的，鍛造等會重試，不會整個停掉
+      const error = new Error('還沒取得 token，請在遊戲裡點一下任一分頁再試');
+      error.transient = true;
+      throw error;
+    }
     const controller = new AbortController();
     const timer = backgroundTimer.setTimeout(() => controller.abort(), GAME_REQUEST_TIMEOUT_MILLISECONDS);
     let response;
@@ -7580,6 +7596,8 @@
   const HERO_LIST_PATTERN = /\/api\/heroes(?:[?#]|$)/;
   const EQUIPMENT_LIST_PATTERN = /\/api\/equipments(?:[?#]|$)/;
   const EQUIPMENT_WEAR_PATTERN = /\/api\/equipments\/\d+\/(?:equip|unequip)(?:[?#]|$)/;
+  // 遊戲貼顏色標籤：回應帶整份裝備清單，照穿脫一樣更新，換裝、供裝、擋販賣才看得到新顏色
+  const EQUIPMENT_COLOR_PATTERN = /\/api\/equipments\/color(?:[?#]|$)/;
   const FORGE_START_PATTERN = /\/api\/forge(?:[?#]|$)/;
   const MINING_ACTION_PATTERN = /\/api\/heroes\/(\d+)\/(completeAction|mining\/\d+|rest)(?:[?#]|$)/;
   const FORGE_COMPLETE_PATTERN = /\/api\/heroes\/(\d+)\/complete(?:Forge|Action)(?:[?#]|$)/;
@@ -8162,6 +8180,7 @@
       if (equipment.equipped !== null) return '別人穿著';
       if (equipment.state !== 0) return `狀態 ${equipment.state}（上架或其他用途中）`;
       if (avoidedEnchantOf(settings, equipment)) return `有不穿的附魔（${avoidedEnchantOf(settings, equipment)}）`;
+      if (isColorProtected(settings, equipment)) return `貼了${equipTagLabel(equipment.color)}標籤（不換不賣）`;
       if (blocked.has(equipment.id)) return '標了不輔助穿';
       if (!types.includes(equipment.type)) return `持法／勾的類型不含${equipment.type}`;
       if (plan && part) {
@@ -9551,7 +9570,8 @@
   function pauseForAccount(name, extraModes = []) {
     const modes = [...readPausedModes(), ...extraModes, ...resumeModes().split(',').filter(Boolean)];
     writePausedModes(modes);
-    const message = `副帳號「${name}」登入中，腳本暫停；切回主帳號會${modes.length ? `接著${modesText([...new Set(modes)])}` : '恢復'}`;
+    const who = name === NOT_LOGGED_IN ? '目前沒有登入' : `副帳號「${name}」登入中`;
+    const message = `${who}，腳本暫停；切回主帳號會${modes.length ? `接著${modesText([...new Set(modes)])}` : '恢復'}`;
     if (state.running || state.verifyResumeMode !== null) stop(message);
     stopForgeRunner(message);
     stopMiningRunner(message);
@@ -9581,8 +9601,16 @@
     }, 5000);
   }
 
+  // 切帳號時登出到登入頁、或還沒登入：沒有 token 不能當成「回到主帳號」接著跑（請求會失敗、鍛造整個停掉），
+  // 先暫停並記住在跑的，等登入後看是主帳號才接著跑
+  const NOT_LOGGED_IN = '（未登入）';
+
   function checkAccountGuard() {
     const token = storedLoginToken();
+    if (!token) {
+      if (!accountGuard.paused && resumeModes()) pauseForAccount(NOT_LOGGED_IN);
+      return;
+    }
     const pause = shouldPauseForAccount(token);
     if (pause && !accountGuard.paused) pauseForAccount(accountNameOfToken(token));
     else if (!pause && accountGuard.paused) resumeForAccount();
@@ -9593,6 +9621,11 @@
     const token = storedLoginToken();
     if (shouldPauseForAccount(token)) {
       pauseForAccount(accountNameOfToken(token), String(resumeAfterReload || '').split(',').filter(Boolean));
+      return true;
+    }
+    const extra = String(resumeAfterReload || '').split(',').filter(Boolean);
+    if (!token && (extra.length || readPausedModes().length)) {
+      pauseForAccount(NOT_LOGGED_IN, extra);
       return true;
     }
     const modes = [...new Set([...readPausedModes(), ...String(resumeAfterReload || '').split(',').filter(Boolean)])];
@@ -16831,7 +16864,7 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
       const isHeroList = HERO_LIST_PATTERN.test(url);
       const isEquipmentList = !growthOnly && EQUIPMENT_LIST_PATTERN.test(url);
       // 人在遊戲畫面自己穿脫：不更新清單的話，換裝會以為還穿著舊的
-      const isManualWear = !growthOnly && !fromScript && EQUIPMENT_WEAR_PATTERN.test(url);
+      const isManualWear = !growthOnly && !fromScript && (EQUIPMENT_WEAR_PATTERN.test(url) || EQUIPMENT_COLOR_PATTERN.test(url));
       const isForgeData = FORGE_START_PATTERN.test(url) || FORGE_COMPLETE_PATTERN.test(url) || ITEM_LIST_PATTERN.test(url);
       const itemUseMatch = !growthOnly && url.match(ITEM_USE_PATTERN);
       const isScratchCard = !growthOnly && SCRATCH_CARD_PATTERN.test(url);
@@ -26452,11 +26485,30 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     return avoidedEnchantNames(settings).find((name) => name in enchantments) || '';
   }
 
-  // 自動換裝不拿來穿的：手動標了不自動穿的，加上有「不穿附魔」的
+  // 自動換裝不拿來穿的：手動標了不自動穿的，加上有「不穿附魔」的、貼了「不換不賣」顏色標籤的
   function autoEquipBlockedIds(settings) {
     const ids = noAutoEquipIds();
     if (avoidedEnchantNames(settings).length) state.equipments.forEach((equipment) => avoidedEnchantOf(settings, equipment) && ids.add(equipment.id));
+    if (protectedEquipColors(settings).size) state.equipments.forEach((equipment) => isColorProtected(settings, equipment) && ids.add(equipment.id));
     return ids;
+  }
+
+  function protectedEquipColors(settings) {
+    return new Set(String(settings.equipProtectColors || '').split(/[\s,，、]+/).filter(Boolean));
+  }
+
+  function isColorProtected(settings, equipment) {
+    return Boolean(equipment && equipment.color) && protectedEquipColors(settings).has(equipment.color);
+  }
+
+  function equipTagLabel(color) {
+    const found = EQUIP_TAG_COLORS.find(([id]) => id === color);
+    return found ? `${found[1]}色` : color;
+  }
+
+  function syncProtectColorChecks(settings = readSettingsFromPanel()) {
+    const chosen = protectedEquipColors(settings);
+    panel.querySelectorAll('[data-protect-color]').forEach((input) => (input.checked = chosen.has(input.dataset.protectColor)));
   }
 
   function noAutoEquipIds() {
@@ -26519,7 +26571,17 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
   // 回傳 null＝照常送；回傳 { response }＝直接用這個結果；回傳 { args }＝改過內容再送
   function guardLockedEquipment(url, method, init, args) {
     if (method !== 'POST') return null;
+    const settings = readSettingsFromPanel();
+    const selling = url.match(EQUIPMENT_SELL_PATTERN);
+    if (selling) {
+      const equipment = state.equipments.find((item) => Number(item.id) === Number(selling[1]));
+      if (isColorProtected(settings, equipment)) {
+        return { response: lockedResponse(`這件貼了${equipTagLabel(equipment.color)}標籤，設定成不能${selling[2] === 'sell' ? '販賣' : '鍊金'}；要的話先到「API 換裝」取消勾這個顏色`) };
+      }
+    }
+    // 貼了「不換不賣」顏色的跟 🔒 一樣，一次鍊金多件時拿掉
     const locked = lockedEquipmentIds();
+    if (protectedEquipColors(settings).size) state.equipments.forEach((equipment) => isColorProtected(settings, equipment) && locked.add(Number(equipment.id)));
     if (!locked.size) return null;
     const single = url.match(EQUIPMENT_SELL_PATTERN);
     if (single && locked.has(Number(single[1]))) {
@@ -26531,7 +26593,8 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     const kept = body.equipmentIds.filter((id) => !locked.has(Number(id)));
     const skipped = body.equipmentIds.length - kept.length;
     if (!skipped) return null;
-    if (!kept.length) return { response: lockedResponse(`勾的 ${skipped} 件都已鎖定，沒有鍊金`) };
+    if (!kept.length) return { response: lockedResponse(`勾的 ${skipped} 件都已鎖定或貼了不換不賣的標籤，沒有鍊金`) };
+    showToast(`有 ${skipped} 件已鎖定或貼了不換不賣的標籤，沒有鍊金，其他照送`);
     return { args: [args[0], { ...init, body: JSON.stringify({ ...body, equipmentIds: kept }) }, ...args.slice(2)] };
   }
 
@@ -32472,6 +32535,13 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
   });
 
   panel.addEventListener('change', (event) => {
+    if (!event.target.dataset || event.target.dataset.protectColor === undefined) return;
+    const chosen = [...panel.querySelectorAll('[data-protect-color]')].filter((input) => input.checked).map((input) => input.dataset.protectColor);
+    setPanelField('equipProtectColors', chosen.join(','));
+    saveSettings(readSettingsFromPanel());
+  });
+
+  panel.addEventListener('change', (event) => {
     const heroId = event.target.dataset && event.target.dataset.forgeFav;
     if (!heroId || !event.target.value) return;
     applyRecipeToHeroes([Number(heroId)], event.target.dataset.type, event.target.value);
@@ -32975,6 +33045,7 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     return {
       battles: 0, expSum: 0, expSamples: 0, seconds: 0, timedBattles: 0,
       hpLoss: 0, spLoss: 0, lossSamples: 0, forwardTries: 0, forwardSuccess: 0, loot: {},
+      lootCounted: 0, lootBattles: 0,
     };
   }
 
@@ -33044,6 +33115,9 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     }
     Object.assign(lastHunt, { place, at: now, stage: Number(huntInfo.huntStage) || null });
     const loot = parseLoot(report.messages);
+    // 舊紀錄沒記「有沒有掉」，另外數這版之後的場數當分母，掉落率才不會被舊場數拉低
+    stats.lootCounted = (stats.lootCounted || 0) + 1;
+    if (loot.length) stats.lootBattles = (stats.lootBattles || 0) + 1;
     loot.forEach(([name, quantity]) => {
       const entry = stats.loot[name] || (stats.loot[name] = { drops: 0, quantity: 0 });
       entry.drops++;
@@ -33230,6 +33304,7 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
       hpLoss: stats.lossSamples ? stats.hpLoss / stats.lossSamples : null,
       spLoss: stats.lossSamples ? stats.spLoss / stats.lossSamples : null,
       forwardRate: stats.forwardTries ? stats.forwardSuccess / stats.forwardTries : null,
+      lootRate: stats.lootCounted ? (stats.lootBattles || 0) / stats.lootCounted : null,
     };
   }
 
@@ -33258,7 +33333,8 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
         const summary = placeSummary(stats);
         return `<tr><td>${escapeHtml(place)}</td><td>${stats.battles}</td><td>${formatMaybe(summary.expPerHero)}</td>
           <td>${formatMaybe(summary.secondsPerBattle)}</td><td>${formatMaybe(summary.hpLoss, 1)}</td><td>${formatMaybe(summary.spLoss, 1)}</td>
-          <td>${summary.forwardRate === null ? '-' : `${Math.round(summary.forwardRate * 100)}%`}</td></tr>`;
+          <td>${summary.forwardRate === null ? '-' : `${Math.round(summary.forwardRate * 100)}%`}</td>
+          <td title="${stats.lootCounted ? `${stats.lootCounted} 場裡有 ${stats.lootBattles || 0} 場掉東西` : '7.60 之後打的場次才開始算'}">${summary.lootRate === null ? '-' : `${Math.round(summary.lootRate * 100)}%`}</td></tr>`;
       })
       .join('');
     // 轉生：每個地點都算一次最佳等級，挑每小時點數最多的
@@ -33283,8 +33359,8 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
       : '';
     const selectedPlan = plans.find(({ place }) => place === select.value);
     box.innerHTML = `
-      <table class="combat"><tr><th>地點</th><th>場</th><th>經驗/人</th><th>秒/場</th><th>HP%</th><th>體%</th><th>前進</th></tr>${rows}</table>
-      <div class="hint">經驗/人＝每人每場；HP%、體%＝每場平均掉最大值的幾 %；前進＝按前進成功往下一層的比例</div>
+      <table class="combat"><tr><th>地點</th><th>場</th><th>經驗/人</th><th>秒/場</th><th>HP%</th><th>體%</th><th>前進</th><th>掉落</th></tr>${rows}</table>
+      <div class="hint">經驗/人＝每人每場；HP%、體%＝每場平均掉最大值的幾 %；前進＝按前進成功往下一層的比例；掉落＝有幾 % 的場次至少掉一樣東西（7.60 起才開始算）</div>
       <div class="subhead">轉生練等（每隻角色）</div>
       <div style="font-size:12px">${plans.length ? `最划算：${planText(plans[0])}` : '<span class="hint">要有經驗與每場秒數才算得出來</span>'}
         ${selectedPlan && selectedPlan !== plans[0] ? `<div>這層：${planText(selectedPlan)}</div>` : ''}</div>
