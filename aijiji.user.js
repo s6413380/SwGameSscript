@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         愛吉吉
 // @namespace    local.auto-clicker
-// @version      7.65
+// @version      7.66
 // @description  原地狩獵，可輔助移動到目標關卡（含子區域與地形切換）；可鍛造；體力與血條低時輔助用道具補給；統計戰鬥傷害、治療、控制、擊殺
 // @match        https://myteam.swordgale.online/*
 // @grant        none
@@ -6898,18 +6898,79 @@
     const html = heroes.length
       ? heroes
           .map(
-            (hero) => `<label style="display:block"><input type="checkbox" data-equip-hero value="${hero.id}"
+            (hero) => `<div style="display:flex;align-items:center;gap:4px"><label style="flex:1;min-width:0"><input type="checkbox" data-equip-hero value="${hero.id}"
               ${selected.includes(hero.id) ? 'checked' : ''} style="width:auto;flex:none"> ${escapeHtml(hero.name)}</label>${
+              plans[hero.id] ? `<button type="button" data-action="equip-plan-copy" data-hero-id="${hero.id}" style="flex:none;padding:1px 6px">複製</button>` : ''
+            }<button type="button" data-action="equip-plan-paste" data-hero-id="${hero.id}" style="flex:none;padding:1px 6px">貼上</button></div>${
               selected.includes(hero.id) ? equipPlanHtml(settings, hero, plans[hero.id]) : ''
             }`
           )
           .join('')
       : '<div class="hint">隊伍裡沒有角色</div>';
+    const clipHint = heroes.length ? '<div class="hint">角色轉到別的帳號：這邊按「複製」，到那個帳號的同一個角色按「貼上」，個別設定就跟過去</div>' : '';
     // 打怪中隊伍資料常常重讀；內容沒變就不重畫，正在打字時也不要把輸入框換掉
     if (box.dataset.html === html) return;
     if (box.contains(document.activeElement) && ['number', 'text'].includes(document.activeElement.type)) return;
     box.dataset.html = html;
-    box.innerHTML = html;
+    box.innerHTML = html + clipHint;
+  }
+
+  // 角色轉到別的帳號後設定不會跟著走（每個帳號在不同的瀏覽器設定檔），用剪貼簿帶過去
+  const EQUIP_PLAN_CLIP_TAG = 'aijijiEquipPlan';
+
+  function equipPlanHeroName(heroId) {
+    const hero = equipPlanView.heroes.find((candidate) => candidate.id === heroId);
+    return hero ? hero.name : String(heroId);
+  }
+
+  async function copyEquipPlan(heroId) {
+    const plan = equipHeroPlans(readSettingsFromPanel())[heroId];
+    if (!plan) return setStatus('這個角色還沒有個別設定');
+    const name = equipPlanHeroName(heroId);
+    const clip = JSON.stringify({ [EQUIP_PLAN_CLIP_TAG]: 1, hero: name, plan });
+    try {
+      await navigator.clipboard.writeText(clip);
+      setStatus(`已複製 ${name} 的換裝設定，到別的帳號按這個角色旁的「貼上」`);
+    } catch {
+      window.prompt('無法直接複製，請按 Ctrl+C 複製下面這段', clip);
+    }
+  }
+
+  function parseEquipPlanClip(clip) {
+    try {
+      const data = JSON.parse(String(clip || '').trim());
+      return data && data[EQUIP_PLAN_CLIP_TAG] && data.plan && typeof data.plan === 'object' ? data : null;
+    } catch {
+      return null;
+    }
+  }
+
+  async function pasteEquipPlan(heroId) {
+    let data = null;
+    try {
+      data = parseEquipPlanClip(await navigator.clipboard.readText());
+    } catch {
+      // 瀏覽器不讓讀剪貼簿：改請人自己貼
+    }
+    if (!data) {
+      const typed = window.prompt('貼上在別的帳號按「複製」得到的換裝設定');
+      if (typed === null) return;
+      data = parseEquipPlanClip(typed);
+    }
+    if (!data) return setStatus('貼上的不是換裝設定，先到原本的帳號按角色旁的「複製」');
+    const settings = readSettingsFromPanel();
+    const plans = equipHeroPlans(settings);
+    plans[heroId] = data.plan;
+    setPanelField('equipHeroPlans', JSON.stringify(plans));
+    // 貼了就是要換裝：順便勾起來，不用再勾一次
+    const heroIds = equipHeroIds(settings);
+    if (!heroIds.includes(heroId)) setPanelField('equipApiHeroIds', [...heroIds, heroId].join(','));
+    state.equipApiSkipped.clear();
+    equipPlanView.open.add(heroId);
+    panel.querySelector('[data-role="equip-heroes"]').dataset.html = '';
+    renderEquipHeroes(equipPlanView.heroes);
+    const name = equipPlanHeroName(heroId);
+    setStatus(`已把${data.hero && data.hero !== name ? `「${data.hero}」的` : ''}換裝設定貼到 ${name}`);
   }
 
   function equipHeroPlans(settings) {
@@ -16274,6 +16335,10 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
       showEquipmentChoices();
     } else if (action === 'equip-plan-load') {
       loadEquipPlanChoices();
+    } else if (action === 'equip-plan-copy') {
+      copyEquipPlan(Number(event.target.dataset.heroId));
+    } else if (action === 'equip-plan-paste') {
+      pasteEquipPlan(Number(event.target.dataset.heroId));
     } else if (action === 'equip-rule-preview') {
       renderEquipRulePreview(true);
     } else if (event.target.dataset.loadHeroes) {
