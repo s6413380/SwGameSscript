@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         愛吉吉
 // @namespace    local.auto-clicker
-// @version      7.66
+// @version      7.67
 // @description  原地狩獵，可輔助移動到目標關卡（含子區域與地形切換）；可鍛造；體力與血條低時輔助用道具補給；統計戰鬥傷害、治療、控制、擊殺
 // @match        https://myteam.swordgale.online/*
 // @grant        none
@@ -9654,6 +9654,8 @@
     accountGuard.paused = true;
     accountGuard.name = name;
     gameToken = '';
+    state.equipments = [];
+    state.equipmentsAt = 0;
     setStatus(message);
   }
 
@@ -9661,6 +9663,8 @@
     accountGuard.paused = false;
     accountGuard.name = '';
     gameToken = '';
+    state.equipments = [];
+    state.equipmentsAt = 0;
     const modes = readPausedModes();
     writePausedModes([]);
     if (!modes.length) {
@@ -16905,10 +16909,46 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
   // 遊戲可能用 fetch、XHR 或 WebSocket 其中一種，三種都包起來；不在錄製時原樣放行
   function installApiRecorder() {
     const originalFetch = window.fetch;
+    // 副帳號登入中：自動化全停，統計、金錢、成長都不記（不分帳號）；只留「看」和「擋」——
+    // 鎖定、保留、顏色標籤照樣擋販賣鍊金，裝備清單照記，裝備詳細資料的數值、鎖定鈕才看得到
+    const altAccountFetch = function (thisArg, args) {
+      const [input, init = {}] = args;
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : (input && input.url) || '';
+      const method = String(init.method || (input instanceof Request ? input.method : 'GET')).toUpperCase();
+      let guard = null;
+      try {
+        guard = guardLockedEquipment(url, method, init, args);
+      } catch {
+        // 檢查出錯就照常放行，不能擋到遊戲
+      }
+      if (guard && guard.response) return guard.response;
+      if (guard && guard.args) args = guard.args;
+      const viewEquipments =
+        (method === 'GET' && EQUIPMENT_LIST_PATTERN.test(url)) || (method === 'POST' && (EQUIPMENT_WEAR_PATTERN.test(url) || EQUIPMENT_COLOR_PATTERN.test(url)));
+      const result = originalFetch.apply(thisArg, args);
+      if (!viewEquipments) return result;
+      return result.then((response) => {
+        if (response.ok) {
+          response
+            .clone()
+            .json()
+            .then((data) => {
+              if (!accountGuard.paused || !data || !Array.isArray(data.equipments)) return;
+              state.equipments = data.equipments;
+              // 副帳號的清單只給畫面和擋販賣用，切回主帳號一定重讀
+              state.equipmentsAt = 0;
+              rememberLatestEquipments(data.equipments);
+            })
+            .catch(() => {});
+        }
+        return response;
+      });
+    };
     const hookedFetch = function (...args) {
       const fromScript = scriptFetchActive;
-      // 副帳號登入中、或正在用別的帳號的 token 驗證：遊戲的請求原樣放行，什麼都不記（統計、金錢、角色都不分帳號）
-      if (accountGuard.paused || accountProbeActive) return originalFetch.apply(this, args);
+      // 正在用別的帳號的 token 驗證：遊戲的請求原樣放行，什麼都不記
+      if (accountProbeActive) return originalFetch.apply(this, args);
+      if (accountGuard.paused) return altAccountFetch(this, args);
       {
         const [lockInput, lockInit = {}] = args;
         const lockUrl = typeof lockInput === 'string' ? lockInput : lockInput instanceof URL ? lockInput.href : (lockInput && lockInput.url) || '';
