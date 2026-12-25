@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         愛吉吉
 // @namespace    local.auto-clicker
-// @version      7.67
+// @version      7.70
 // @description  原地狩獵，可輔助移動到目標關卡（含子區域與地形切換）；可鍛造；體力與血條低時輔助用道具補給；統計戰鬥傷害、治療、控制、擊殺
 // @match        https://myteam.swordgale.online/*
 // @grant        none
@@ -341,6 +341,8 @@
   const RELAY_OFF_ONCE_KEY = 'aijijiRelayOffOnce';
   const SEVERE_POISON_RULE_KEY = 'aijijiSeverePoisonRule';
   const MINING_BURN_ALOE_KEY = 'aijijiMiningBurnAloe';
+  const HUNT_BURN_CYCLE_KEY = 'aijijiHuntBurnCycle';
+  const HUNT_BURN_CYCLE_RULE = '燒傷=應急急救包×2+蘆薈×2';
   const HUNT_CURE_USES_KEY = 'aijijiHuntCureUses';
   const PLAYER_IGNORE_DEFAULT = '大草原1-3、黑暗山洞1-3';
   const PLAYER_IGNORE_DEFAULT_KEY = 'aijijiPlayerIgnoreDefault';
@@ -435,7 +437,7 @@
     huntCureLevel: 3,
     // 燒傷（火）另外設：輕度就吃蘆薈，不用等到重度
     huntCureBurnLevel: 1,
-    huntCureItems: '中毒=解毒劑、劇毒=解毒劑、重度燒傷=應急急救包、中度燒傷=應急急救包、輕度燒傷=蘆薈',
+    huntCureItems: '中毒=解毒劑、劇毒=解毒劑、燒傷=應急急救包×2+蘆薈×2',
     huntCureMaxUses: 12,
     // 執行中不在狩獵頁／鍛造頁就自動切過去
     autoNavigateEnabled: true,
@@ -1130,6 +1132,12 @@
       if (Number(merged.miningCureMaxUses) === 4) merged.miningCureMaxUses = defaultSettings.miningCureMaxUses;
       saveSettings(merged);
     }
+    // v7.70：打怪的燒傷只吃一種藥常解不掉（急救包吃 12 次還是中度），各程度的燒傷規則換成急救包、蘆薈各 2 次輪流一次
+    if (saved && !readJsonStorage(HUNT_BURN_CYCLE_KEY, false)) {
+      merged.huntCureItems = withBurnCycleRule(merged.huntCureItems);
+      saveSettings(merged);
+    }
+    writeJsonStorage(HUNT_BURN_CYCLE_KEY, true);
     writeJsonStorage(MINING_BURN_ALOE_KEY, true);
     // v5.50：重度劇毒、燒傷要吃好幾次才降一級，打怪的舊預設 4 次吃不完就放棄跳提醒
     if (saved && !readJsonStorage(HUNT_CURE_USES_KEY, false)) {
@@ -1673,8 +1681,8 @@
       <div class="row"><label style="flex:none;display:flex;align-items:center;gap:4px"><input data-field="huntCureEnabled" type="checkbox" style="flex:none;width:auto"> 打怪時（含手動）先吃藥</label></div>
       <div class="row">　中毒、劇毒等：<select data-field="huntCureLevel" style="flex:none;padding:2px;color:#fff;background:#2a2a30;border:1px solid #44444c;border-radius:5px"><option value="1">輕度以上</option><option value="2">中度以上</option><option value="3">重度</option></select>才吃　燒傷：<select data-field="huntCureBurnLevel" style="flex:none;padding:2px;color:#fff;background:#2a2a30;border:1px solid #44444c;border-radius:5px"><option value="1">輕度以上</option><option value="2">中度以上</option><option value="3">重度</option></select>就吃</div>
       <div class="row">吃什麼<input data-field="huntCureItems" placeholder="中毒=解毒劑、輕度燒傷=蘆薈" style="flex:1;min-width:0"></div>
-      <label>每種異常最多吃 ${numberInput('huntCureMaxUses', 'min="1" max="20"')} 次</label>
-      <div class="hint">異常名稱=道具名稱，「、」分隔；名稱前加「重度／中度／輕度」就只在那個程度吃。開始吃之後降到較輕的程度也會繼續照表吃。吃到上限還沒好、或沒有藥，才照上面的提醒／暫停</div>
+      <label>每種異常最多吃 ${numberInput('huntCureMaxUses', 'min="1" max="20"')} 次（輪流的寫法＝輪數）</label>
+      <div class="hint">輪流吃：「燒傷=應急急救包×2+蘆薈×2」＝急救包 2 次、蘆薈 2 次輪流吃到解開，上限是上面的輪數；其中一種吃完了就先吃另一種。異常名稱=道具名稱，「、」分隔；名稱前加「重度／中度／輕度」就只在那個程度吃。開始吃之後降到較輕的程度也會繼續照表吃。吃到上限還沒好、或沒有藥，才照上面的提醒／暫停</div>
       <div class="row">撿到稀有道具提醒<input data-field="lootRareNames" placeholder="名稱包含這些字就提醒，逗號分隔"></div>
       <label class="row"><input data-field="lootRarePause" type="checkbox" style="flex:none;width:auto"> 撿到稀有道具時暫停狩獵（沒勾就照下面的方式提醒）</label>
       <div class="row">稀有道具提醒<select data-field="lootRareAlert" style="flex:1;min-width:0;padding:2px;color:#fff;background:#2a2a30;border:1px solid #44444c;border-radius:5px"><option value="toast">右下角＋系統通知（有聲音）</option><option value="silent">右下角＋系統通知（不出聲）</option><option value="off">不提醒</option></select></div>
@@ -7768,9 +7776,44 @@
     return Math.max(1, Number(settings.huntCureMaxUses) || 12);
   }
 
-  function huntCureKey(hero, condition) {
-    return `${hero.id}:${condition.name}`;
+  // 「應急急救包×2+蘆薈×2」＝依序輪流吃；沒有 × 就是 1 次
+  function cureSequence(value) {
+    return String(value || '')
+      .split(/[+＋]/)
+      .flatMap((part) => {
+        const match = /^(.+?)\s*[×xX*＊]\s*(\d+)$/.exec(part.trim());
+        const name = (match ? match[1] : part).trim();
+        return name ? Array(Math.min(10, Math.max(1, match ? Number(match[2]) : 1))).fill(name) : [];
+      });
   }
+
+  // 次數按「異常＋規則」分開算：重度吃急救包、降到中度改吃蘆薈時重新算，不會被前一種藥用掉的次數擋住而暫停。
+  // 輪流的規則上限是「輪數」：每輪吃完整個順序
+  function huntCurePlan(settings, hero, condition) {
+    const value = cureItemName(cureRules(settings.huntCureItems), condition);
+    const names = cureSequence(value);
+    if (!names.length) return null;
+    const key = huntCureKey(hero, condition, value);
+    const tries = huntCureTries.get(key) || 0;
+    return { key, names, tries, max: huntCureMaxUses(settings) * names.length, next: names[tries % names.length] };
+  }
+
+  function huntCureKey(hero, condition, itemName = '') {
+    return `${hero.id}:${condition.name}:${itemName}`;
+  }
+
+  // 舊表的各程度燒傷規則（輕度燒傷=蘆薈…）換成一條輪流的，放在原本第一條燒傷的位置
+  function withBurnCycleRule(text) {
+    const entries = String(text || '').split(/[、,，\n]+/).map((entry) => entry.trim()).filter(Boolean);
+    const isBurn = (entry) => /^(輕度|中度|重度)?燒傷\s*[=＝]/.test(entry);
+    const first = entries.findIndex(isBurn);
+    if (first < 0) return [...entries, HUNT_BURN_CYCLE_RULE].join('、');
+    const kept = entries.filter((entry) => !isBurn(entry));
+    kept.splice(first, 0, HUNT_BURN_CYCLE_RULE);
+    return kept.join('、');
+  }
+
+  const huntCureConditionKey = (key) => key.split(':').slice(0, 2).join(':');
 
   // 燒傷和中毒分開設程度；燒傷（燃燒）之外的都照中毒那一格
   function huntCureLevelFor(settings, condition) {
@@ -7778,10 +7821,12 @@
   }
 
   function huntCureItem(settings, hero, condition) {
-    const tries = huntCureTries.get(huntCureKey(hero, condition)) || 0;
-    if (!settings.huntCureEnabled || tries >= huntCureMaxUses(settings)) return '';
-    if (!tries && condition.severity < huntCureLevelFor(settings, condition)) return '';
-    return cureItemName(cureRules(settings.huntCureItems), condition);
+    if (!settings.huntCureEnabled) return '';
+    const plan = huntCurePlan(settings, hero, condition);
+    if (!plan) return '';
+    const curing = [...huntCureTries.keys()].some((key) => huntCureConditionKey(key) === `${hero.id}:${condition.name}`);
+    if (!curing && condition.severity < huntCureLevelFor(settings, condition)) return '';
+    return plan.tries >= plan.max ? '' : plan.next;
   }
 
   function huntCurePending(settings, hero, condition, manual = false) {
@@ -7794,27 +7839,32 @@
     state.heroStats.forEach((hero) => {
       if (hero.perished || hero.hp <= 0) return;
       heroConditions(hero).forEach((condition) => {
-        present.add(huntCureKey(hero, condition));
+        present.add(`${hero.id}:${condition.name}`);
         if (!found && huntCurePending(settings, hero, condition, manual)) found = { hero, condition, itemName: huntCureItem(settings, hero, condition) };
       });
     });
-    [...huntCureTries.keys()].filter((key) => !present.has(key)).forEach((key) => huntCureTries.delete(key));
+    [...huntCureTries.keys()].filter((key) => !present.has(huntCureConditionKey(key))).forEach((key) => huntCureTries.delete(key));
     return found;
   }
 
   async function cureHuntHero(settings, { hero, condition, itemName }, { onDone = null, isCancelled = null } = {}) {
     const runId = state.runId;
     const cancelled = isCancelled || (() => runId !== state.runId);
-    const key = huntCureKey(hero, condition);
-    const tries = (huntCureTries.get(key) || 0) + 1;
+    const plan = huntCurePlan(settings, hero, condition) || { key: huntCureKey(hero, condition, itemName), names: [itemName], tries: 0, max: huntCureMaxUses(settings) };
+    const { key, max } = plan;
+    const tries = plan.tries + 1;
     huntCureTries.set(key, tries);
     const who = `［解異常］${hero.name} ${condition.level}${condition.name}`;
     try {
       const items = (await requestGameApi(ITEMS_API)).items || [];
       if (cancelled()) return;
-      const item = items.find((candidate) => candidate.available > 0 && String(candidate.name).includes(itemName));
+      const have = (name) => items.find((candidate) => candidate.available > 0 && String(candidate.name).includes(name));
+      // 輪流的其中一種吃完了：先吃順序裡下一種還有的，全部都沒有才放棄
+      const start = plan.tries % plan.names.length;
+      const order = [...plan.names.slice(start), ...plan.names.slice(0, start)];
+      const item = have(itemName) || order.map(have).find(Boolean);
       if (!item) {
-        huntCureTries.set(key, huntCureMaxUses(settings));
+        huntCureTries.set(key, max);
         setStatus(`${who}：沒有${itemName}`);
         logItemUse(`${who} ✗ 沒有${itemName}`);
       } else {
@@ -7833,7 +7883,7 @@
         state.heroStats.set(hero.id, updated);
         state.heroStatsAt = Date.now();
         const cured = !heroConditions(updated).some((item) => item.name === condition.name);
-        const message = `${who} → 用了 ${item.name}（第 ${tries}/${huntCureMaxUses(settings)} 次）${cured ? '，好了' : `，還有${heroConditions(updated).filter((item) => item.name === condition.name).map((item) => item.level).join('')}${condition.name}`}`;
+        const message = `${who} → 用了 ${item.name}（第 ${tries}/${max} 次）${cured ? '，好了' : `，還有${heroConditions(updated).filter((item) => item.name === condition.name).map((item) => item.level).join('')}${condition.name}`}`;
         setStatus(message);
         logItemUse(message);
       }
@@ -9625,6 +9675,19 @@
     if (modes.includes('recipeLab')) startRecipeLab(false);
   }
 
+  // 切回主帳號到真的開始之間有 5 秒：這段時間清單要留在 sessionStorage，
+  // 不然又切走、重新整理（例如自動更新）、登出再登入，鍛造就再也接不回來
+  const accountResume = { timerId: 0 };
+
+  function scheduleAccountResume(modes) {
+    backgroundTimer.clearTimeout(accountResume.timerId);
+    accountResume.timerId = backgroundTimer.setTimeout(() => {
+      if (accountGuard.paused) return;
+      writePausedModes([]);
+      startModes(modes);
+    }, 5000);
+  }
+
   const modesText = (modes) => modes.map((mode) => ({ hunt: '打怪', forge: '鍛造', mine: '挖礦', practice: '修練', nameTest: '測名', alloyTest: '合金測試', recipeLab: '配方研究' })[mode] || mode).join('、');
 
   function accountNameOfToken(token) {
@@ -9640,6 +9703,7 @@
   }
 
   function pauseForAccount(name, extraModes = []) {
+    backgroundTimer.clearTimeout(accountResume.timerId);
     const modes = [...readPausedModes(), ...extraModes, ...resumeModes().split(',').filter(Boolean)];
     writePausedModes(modes);
     const who = name === NOT_LOGGED_IN ? '目前沒有登入' : `副帳號「${name}」登入中`;
@@ -9666,15 +9730,12 @@
     state.equipments = [];
     state.equipmentsAt = 0;
     const modes = readPausedModes();
-    writePausedModes([]);
     if (!modes.length) {
       setStatus('已切回主帳號，腳本恢復');
       return;
     }
     setStatus(`已切回主帳號，5 秒後接著${modesText(modes)}`);
-    backgroundTimer.setTimeout(() => {
-      if (!accountGuard.paused) startModes(modes);
-    }, 5000);
+    scheduleAccountResume(modes);
   }
 
   // 切帳號時登出到登入頁、或還沒登入：沒有 token 不能當成「回到主帳號」接著跑（請求會失敗、鍛造整個停掉），
@@ -9705,12 +9766,10 @@
       return true;
     }
     const modes = [...new Set([...readPausedModes(), ...String(resumeAfterReload || '').split(',').filter(Boolean)])];
-    writePausedModes([]);
+    writePausedModes(modes);
     if (!modes.length) return true;
     setStatus(`主帳號登入中，5 秒後接著${modesText(modes)}`);
-    backgroundTimer.setTimeout(() => {
-      if (!accountGuard.paused) startModes(modes);
-    }, 5000);
+    scheduleAccountResume(modes);
     return true;
   }
 
@@ -14233,7 +14292,7 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
       heroConditions(hero)
         .filter((condition) => condition.severity >= huntCureLevelFor(settings, condition))
         .forEach((condition) => {
-          const gaveUp = !settings.huntCureEnabled || (huntCureTries.get(huntCureKey(hero, condition)) || 0) >= huntCureMaxUses(settings);
+          const gaveUp = !huntCureItem(settings, hero, condition);
           issues.push({ text: `${hero.name} ${condition.level}${condition.name}${gaveUp ? '（解不掉，去看看）' : ''}`, serious: gaveUp || !supplying });
         });
       const checked = equipHeroIds(settings).includes(hero.id);
