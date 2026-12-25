@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         愛吉吉
 // @namespace    local.auto-clicker
-// @version      7.70
+// @version      7.72
 // @description  原地狩獵，可輔助移動到目標關卡（含子區域與地形切換）；可鍛造；體力與血條低時輔助用道具補給；統計戰鬥傷害、治療、控制、擊殺
 // @match        https://myteam.swordgale.online/*
 // @grant        none
@@ -9856,20 +9856,26 @@
       .map((name) => name.trim())
       .filter(Boolean);
 
-  // 進礦場前把體力（和 HP）喝滿：挑最不浪費的藥，一次一瓶，最多 10 瓶；喝不到也照樣進
+  // 進礦場前把體力（和 HP）喝滿：挑最不浪費的藥，一次一瓶，上限跟主號挖礦一樣；喝不到也照樣進。
+  // 收礦的回應、角色列表的體力可能是收礦前的舊數字（看起來還很滿就不喝），喝之前先重讀這個角色
   async function drinkAltPotions(hero, config, inventory, notes) {
     const kinds = [config.sp ? 'sp' : '', config.hp ? 'hp' : ''].filter(Boolean);
+    if (!kinds.length) return hero;
     const names = splitNames(config.potions);
-    let current = hero;
+    // 名字是自己打的（例如「體力藥水」），遊戲裡叫「體力藥水 中」也要算
+    const allowed = (item) => !names.length || names.some((name) => String(item.name).includes(name));
+    const detail = await altAccountRequest(`${HEROES_API}/${hero.id}`).catch(() => null);
+    let current = detail && typeof detail === 'object' && detail.id === hero.id ? { ...hero, ...detail, statuses: hero.statuses } : hero;
     for (const kind of kinds) {
       const supply = MINING_SUPPLIES[kind];
       const target = Number(current[supply.full]) || 0;
+      const before = Number(current[supply.field]) || 0;
       const used = [];
-      for (let count = 0; count < 10 && Number(current[supply.field]) < target; count++) {
+      for (let count = 0; count < MINING_POTION_MAX_USES && Number(current[supply.field]) < target; count++) {
         if (!inventory.items) inventory.items = (await altAccountRequest(ITEMS_API)).items || [];
         const gap = target - Number(current[supply.field]);
-        const fitting = inventory.items.filter((item) => item[supply.heal] / 2 <= gap);
-        const item = pickMiningPotion(fitting, supply, names, current);
+        const fitting = inventory.items.filter((item) => item[supply.heal] / 2 <= gap && allowed(item));
+        const item = pickMiningPotion(fitting, supply, [], current);
         if (!item) {
           if (!used.length) notes.push(`${hero.name}沒有合用的${supply.item}`);
           break;
@@ -9880,7 +9886,7 @@
         current = { ...current, ...(result.hero || { [supply.field]: Math.min(target, Number(current[supply.field]) + item[supply.heal]) }) };
         used.push(item.name);
       }
-      if (used.length) notes.push(`${hero.name}喝了 ${used.length} 瓶${supply.label === 'HP' ? '補血' : '體力藥水'}`);
+      if (used.length) notes.push(`${hero.name}喝了 ${used.length} 瓶${supply.label === 'HP' ? '補血' : '體力藥水'}（${supply.label} ${before}→${current[supply.field]}/${target}）`);
     }
     return current;
   }
@@ -26465,6 +26471,7 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     const changed = original.recipe && (original.recipe !== settings.forgeRecipe || (original.type || settings.forgeRecipeType) !== settings.forgeRecipeType);
     if (limit) {
       Object.assign(plans[heroId], { limitCount: limit, limitTotal: limit });
+      if (plans[heroId].backPurpose === undefined) plans[heroId].backPurpose = purposeToReturn(old);
       if (changed) Object.assign(plans[heroId], { backRecipe: original.recipe, backType: original.type || settings.forgeRecipeType });
       else if (plans[heroId].backRecipe === undefined) plans[heroId].backRecipe = '';
       const limitName = String(settings.forgeRecipeName || '').trim();
@@ -26476,7 +26483,7 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
       }
     } else if (changed) {
       // 沒填次數就是一直用新配方，舊的限量不套到新配方上
-      ['limitCount', 'limitTotal', 'backRecipe', 'backType', 'backName', 'backNameManual', 'backNameManualDay'].forEach((key) => delete plans[heroId][key]);
+      ['limitCount', 'limitTotal', 'backRecipe', 'backType', 'backName', 'backNameManual', 'backNameManualDay', 'backPurpose'].forEach((key) => delete plans[heroId][key]);
     }
     if (recipeEditing.heroId === heroId && String(settings.forgeRecipeName || '').trim()) plans[heroId].name = settings.forgeRecipeName.trim();
     setPanelField('forgeByApiPlans', JSON.stringify(plans));
@@ -29069,12 +29076,13 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
         plan.backRecipe = plan.prevRecipe;
         plan.backType = plan.prevType || '';
       }
+      if (!plan.limitCount && count && plan.backPurpose === undefined) plan.backPurpose = purposeToReturn(plan);
       plan.limitCount = count;
       plan.limitTotal = action === 'set' ? count : done + count;
       if (!count) action = 'cancel';
     }
     if (action === 'cancel') {
-      ['limitCount', 'limitTotal', 'backRecipe', 'backType', 'backName', 'backNameManual', 'backNameManualDay'].forEach((key) => delete plan[key]);
+      ['limitCount', 'limitTotal', 'backRecipe', 'backType', 'backName', 'backNameManual', 'backNameManualDay', 'backPurpose'].forEach((key) => delete plan[key]);
     }
     if (action === 'back') {
       plan.backRecipe = normalizeRecipe(value);
@@ -29121,7 +29129,7 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
         <button data-action="forge-limit-now" data-hero="${row.heroId}" style="${small};color:#fbbf24" title="剩下的不做了，下一爐就照「做完 ➜」換回（已經開的爐照常做完）">馬上撤回</button></div>
       <div style="display:flex;gap:4px;align-items:center;margin-top:3px">做完 ➜
         <select data-forge-limit-back="${row.heroId}" style="flex:1;min-width:0;padding:1px;color:#fff;background:#2a2a30;border:1px solid #44444c;border-radius:5px">${options}<option value="" ${row.backRecipe ? '' : 'selected'}>移出佇列（停做）</option></select></div>
-      ${row.backRecipe ? `<div style="margin-top:2px">${chips(row.backRecipe)}${row.backName !== undefined ? `<span style="color:#fde68a">名稱換回「${escapeHtml(row.backName || '配方頁的名稱')}」</span>` : ''}</div>` : ''}
+      ${row.backRecipe ? `<div style="margin-top:2px">${chips(row.backRecipe)}${row.backName !== undefined ? `<span style="color:#fde68a">名稱換回「${escapeHtml(row.backName || '配方頁的名稱')}」</span>` : ''}${row.backPurpose && row.backPurpose !== forgePurposeOf(row.purpose) ? `<span style="color:#fde68a">用途換回做來${FORGE_PURPOSES[row.backPurpose]}</span>` : ''}</div>` : ''}
     </div>`;
   }
 
@@ -29144,7 +29152,8 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     const backType = plan.backType || plan.type;
     const backName = plan.backName;
     const backNameManual = plan.backNameManual || plan.backNameManualDay === localDayKey(Date.now());
-    ['limitCount', 'limitTotal', 'backRecipe', 'backType', 'backName', 'backNameManual', 'backNameManualDay'].forEach((key) => delete plan[key]);
+    const backPurpose = plan.backPurpose;
+    ['limitCount', 'limitTotal', 'backRecipe', 'backType', 'backName', 'backNameManual', 'backNameManualDay', 'backPurpose'].forEach((key) => delete plan[key]);
     const ending = now ? '限量配方撤回' : '限量配方做完';
     let text;
     if (back) {
@@ -29160,6 +29169,12 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
         delete plan.nameManualDay;
       }
       text = `${name} ${ending}，換回 ${backType} ${back}${backName !== undefined ? `「${backName || '配方頁的名稱'}」` : ''}`;
+      if (backPurpose !== undefined && backPurpose !== forgePurposeOf(plan.purpose)) {
+        plan.purpose = backPurpose;
+        text += `，用途換回做來${FORGE_PURPOSES[backPurpose]}`;
+        // 用途換了，今天的名稱也要照新用途重新比
+        forgeRunner.nameUpgradeAt = 0;
+      }
     } else {
       setPanelField('forgeByApiHeroIds', forgeByApiHeroIds(settings).filter((id) => id !== heroId).join(','));
       text = `${name} ${ending}，沒有要換回的配方，移出佇列`;
@@ -29876,13 +29891,28 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     renderForgePlanOverview();
   }
 
+  // 設限量時要換回的用途：剛切過用途（例如先切成「用」才設指定敲幾把）就換回切之前的
+  const PURPOSE_RECENT_MILLISECONDS = 10 * 60000;
+
+  function purposeToReturn(plan) {
+    const before = plan.purposeBefore;
+    return before && Date.now() - before.at < PURPOSE_RECENT_MILLISECONDS ? forgePurposeOf(before.purpose) : forgePurposeOf(plan.purpose);
+  }
+
   // 換「用／賣」：今天的名稱已經定了就馬上換成這個用途最好的名稱
   function setForgePurpose(heroId, purpose) {
     const settings = readSettingsFromPanel();
     const plans = forgeByApiPlans(settings);
     const plan = forgeApiPlan(settings, heroId);
-    plans[heroId] = { ...(plans[heroId] || {}), purpose: forgePurposeOf(purpose) };
+    const old = plans[heroId] || {};
+    plans[heroId] = { ...old, purpose: forgePurposeOf(purpose) };
     let text = `改成做來${FORGE_PURPOSES[forgePurposeOf(purpose)]}`;
+    if (!(old.limitCount > 0) && forgePurposeOf(old.purpose) !== forgePurposeOf(purpose)) plans[heroId].purposeBefore = { purpose: forgePurposeOf(old.purpose), at: Date.now() };
+    // 限量（指定敲幾把）期間換用途：做完換回配方時用途也要換回去，不然原本鍊金的會一直照「用」挑名稱
+    if (old.limitCount > 0) {
+      if (old.backPurpose === undefined) plans[heroId].backPurpose = forgePurposeOf(old.purpose);
+      if (plans[heroId].backPurpose !== forgePurposeOf(purpose)) text += `（限量做完換回做來${FORGE_PURPOSES[plans[heroId].backPurpose]}）`;
+    }
     if (!nameLockedByUser(plans[heroId]) && !forgeNameManualToday() && settings.forgeAutoNameEnabled && readJsonStorage(FORGE_NAME_DAY_KEY, '') === localDayKey(Date.now())) {
       const best = todayNamesForType(settings, plan.type, purpose)[0];
       if (best && best.score * 100 >= settings.forgeAutoNamePercent) {
@@ -30069,6 +30099,7 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
         backRecipe: (plans[heroId] || {}).backRecipe || '',
         prevRecipe: (plans[heroId] || {}).prevRecipe || '',
         backName: (plans[heroId] || {}).backName,
+        backPurpose: (plans[heroId] || {}).backPurpose,
         materials: recipe.map(([name, quantity]) => ({ name, quantity, have: mineStock.length ? stock.get(name) || 0 : null })),
         total,
         cap: cap || 0,
