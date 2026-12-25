@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         愛吉吉
 // @namespace    local.auto-clicker
-// @version      7.72
+// @version      7.73
 // @description  原地狩獵，可輔助移動到目標關卡（含子區域與地形切換）；可鍛造；體力與血條低時輔助用道具補給；統計戰鬥傷害、治療、控制、擊殺
 // @match        https://myteam.swordgale.online/*
 // @grant        none
@@ -537,6 +537,7 @@
     // 有這些附魔的裝備自動換裝不拿來穿（爆炸會炸到自己人）
     equipApiAvoidEnchants: '爆炸',
     equipProtectColors: '',
+    equipSkipZeroRecycle: true,
     equipDurabilityRules: '',
     equipApiSameName: false,
     equipSwapMismatchEnabled: false,
@@ -1561,6 +1562,7 @@
         <div data-equip-mode="api">
           <div class="row">耐久低於 ${numberInput('equipApiMinDurability', 'min="0"')} 就換</div>
           <div class="row">不穿附魔<input data-field="equipApiAvoidEnchants" placeholder="爆炸、毒（留空＝都可以穿）" style="flex:1;min-width:0"></div>
+          <label class="row"><input data-field="equipSkipZeroRecycle" type="checkbox" style="flex:none;width:auto"> 不換上回收價 0 的（活動裝、特殊裝）</label>
           <div class="row" style="flex-wrap:wrap;gap:2px 8px">不換不賣的標籤<input data-field="equipProtectColors" type="hidden">${EQUIP_TAG_COLORS.map(([color, label, hex]) => `<label style="display:inline-block;margin:0;white-space:nowrap"><input type="checkbox" data-protect-color="${color}" style="width:auto;flex:none"> <span style="color:${hex}">■</span>${label}</label>`).join('')}</div>
           <div class="hint">遊戲背包貼了勾選顏色標籤的裝備：輔助換裝不會換上、缺裝備供裝不會拿去掛單，在遊戲按販賣、鍊金（含批次回收）也會擋下</div>
           <div class="row">個別裝備<input data-field="equipDurabilityRules" placeholder="項鍊=3、短刀=5、某某之劍=2" style="flex:1;min-width:0"></div>
@@ -8303,6 +8305,7 @@
       if (equipment.state !== 0) return `狀態 ${equipment.state}（上架或其他用途中）`;
       if (avoidedEnchantOf(settings, equipment)) return `有不穿的附魔（${avoidedEnchantOf(settings, equipment)}）`;
       if (isColorProtected(settings, equipment)) return `貼了${equipTagLabel(equipment.color)}標籤（不換不賣）`;
+      if (settings.equipSkipZeroRecycle && isZeroRecycleEquipment(equipment)) return '回收價 0（活動裝、特殊裝不換上）';
       if (blocked.has(equipment.id)) return '標了不輔助穿';
       if (!types.includes(equipment.type)) return `持法／勾的類型不含${equipment.type}`;
       if (plan && part) {
@@ -26682,9 +26685,15 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     return avoidedEnchantNames(settings).find((name) => name in enchantments) || '';
   }
 
-  // 自動換裝不拿來穿的：手動標了不自動穿的，加上有「不穿附魔」的、貼了「不換不賣」顏色標籤的
+  // 回收價 0＝活動送的、特殊裝，壞了補不回來，自動換裝預設不拿來穿（沒有回收價欄位的不算）
+  function isZeroRecycleEquipment(equipment) {
+    return Boolean(equipment) && equipment.recyclePrice !== undefined && equipment.recyclePrice !== null && Number(equipment.recyclePrice) === 0;
+  }
+
+  // 自動換裝不拿來穿的：手動標了不自動穿的，加上有「不穿附魔」的、貼了「不換不賣」顏色標籤的、回收價 0 的
   function autoEquipBlockedIds(settings) {
     const ids = noAutoEquipIds();
+    if (settings.equipSkipZeroRecycle) state.equipments.forEach((equipment) => isZeroRecycleEquipment(equipment) && ids.add(equipment.id));
     if (avoidedEnchantNames(settings).length) state.equipments.forEach((equipment) => avoidedEnchantOf(settings, equipment) && ids.add(equipment.id));
     if (protectedEquipColors(settings).size) state.equipments.forEach((equipment) => isColorProtected(settings, equipment) && ids.add(equipment.id));
     return ids;
