@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         愛吉吉
 // @namespace    local.auto-clicker
-// @version      7.76
+// @version      7.77
 // @description  原地狩獵，可輔助移動到目標關卡（含子區域與地形切換）；可鍛造；體力與血條低時輔助用道具補給；統計戰鬥傷害、治療、控制、擊殺
 // @match        https://myteam.swordgale.online/*
 // @grant        none
@@ -2140,8 +2140,9 @@
     </div>
 
     <div data-tab="enchants">
-      <div class="hint">背包和身上所有裝備的附魔：上面是每種附魔有幾件、最高多少，點附魔名稱只看有這個附魔的裝備（照數值高到低）</div>
+      <div class="hint">背包和身上裝備的附魔和屬性：上面是每種附魔有幾件、最高多少，點附魔名稱只看有這個附魔的裝備（照數值高到低）；排序選屬性時，沒附魔的裝備也會列出來</div>
       <div class="row"><select data-role="enchant-filter" style="flex:1;min-width:0;padding:2px;color:#fff;background:#2a2a30;border:1px solid #44444c;border-radius:5px"><option value="">全部附魔</option></select><select data-role="enchant-scope" style="flex:none;padding:2px;color:#fff;background:#2a2a30;border:1px solid #44444c;border-radius:5px"><option value="">全部裝備</option><option value="worn">穿在身上</option><option value="idle">背包裡</option></select><button data-action="enchant-refresh" style="flex:none">重新讀取</button></div>
+      <div class="row"><select data-role="enchant-type" style="flex:1;min-width:0;padding:2px;color:#fff;background:#2a2a30;border:1px solid #44444c;border-radius:5px"><option value="">全部類型</option></select><select data-role="enchant-sort" style="flex:none;padding:2px;color:#fff;background:#2a2a30;border:1px solid #44444c;border-radius:5px" title="選屬性排序時，沒有附魔的裝備也會列出來"><option value="">排序：附魔</option><option value="atk">攻擊高→低</option><option value="def">防禦高→低</option><option value="int">智慧高→低</option><option value="lck">幸運高→低</option><option value="intLck">智＋幸高→低</option><option value="wgt">重量輕→重</option><option value="fullDur">耐久高→低</option><option value="recyclePrice">鍊金價高→低</option></select></div>
       <div data-role="enchant-stats" style="font-size:12px"></div>
     </div>
 
@@ -19898,6 +19899,18 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
   // 統計 → 附魔：打開時裝備清單超過這麼久就重讀一次
   const ENCHANT_EQUIPMENTS_STALE_MILLISECONDS = 60000;
   const ENCHANT_LIST_LIMIT = 200;
+  const ENCHANT_STAT_FIELDS = [['atk', '攻'], ['def', '防'], ['int', '智'], ['lck', '幸'], ['wgt', '重'], ['fullDur', '耐']];
+  const ENCHANT_SORTS = {
+    atk: (equipment) => Number(equipment.atk) || 0,
+    def: (equipment) => Number(equipment.def) || 0,
+    int: (equipment) => Number(equipment.int) || 0,
+    lck: (equipment) => Number(equipment.lck) || 0,
+    intLck: (equipment) => (Number(equipment.int) || 0) + (Number(equipment.lck) || 0),
+    // 重量越輕越前面
+    wgt: (equipment) => -(Number(equipment.wgt) || 0),
+    fullDur: (equipment) => Number(equipment.fullDur) || 0,
+    recyclePrice: (equipment) => Number(equipment.recyclePrice) || 0,
+  };
 
   function enchantSummary(equipments) {
     const summary = new Map();
@@ -19919,11 +19932,18 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     if (!box) return;
     const filterSelect = panel.querySelector('[data-role="enchant-filter"]');
     const scope = panel.querySelector('[data-role="enchant-scope"]').value;
+    const typeSelect = panel.querySelector('[data-role="enchant-type"]');
+    const sortKey = panel.querySelector('[data-role="enchant-sort"]').value;
+    const sortBy = ENCHANT_SORTS[sortKey];
     if (!state.equipmentsAt) {
       box.innerHTML = '<div class="hint">還沒讀過裝備，按「重新讀取」</div>';
       return;
     }
-    const inScope = state.equipments.filter((equipment) => (scope === 'worn' ? equipment.equipped != null : scope === 'idle' ? equipment.equipped == null : true));
+    const types = [...new Set(state.equipments.map((equipment) => equipment.type).filter(Boolean))].sort((first, second) => first.localeCompare(second, 'zh-Hant'));
+    const chosenType = typeSelect.value;
+    typeSelect.innerHTML = `<option value="">全部類型</option>${types.map((type) => `<option value="${escapeHtml(type)}">${escapeHtml(type)}</option>`).join('')}`;
+    typeSelect.value = types.includes(chosenType) ? chosenType : '';
+    const inScope = state.equipments.filter((equipment) => (scope === 'worn' ? equipment.equipped != null : scope === 'idle' ? equipment.equipped == null : true) && (!typeSelect.value || equipment.type === typeSelect.value));
     const enchanted = inScope.filter((equipment) => Object.keys(equipment.enchantments || {}).length);
     const summary = enchantSummary(enchanted);
     const chosen = filterSelect.value;
@@ -19936,7 +19956,12 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
       .map((entry) => `<tr style="${entry.name === filter ? 'background:#1e3a5f' : ''}"><td style="${cell}"><button type="button" data-action="enchant-pick" data-enchant="${escapeHtml(entry.name === filter ? '' : entry.name)}" style="padding:0 4px;color:#93c5fd;background:none;border:none;cursor:pointer;text-align:left">${escapeHtml(entry.name)}</button></td><td style="${cell};text-align:right">${entry.count}</td><td style="${cell};text-align:right">${entry.max}</td><td style="${cell};text-align:right">${(entry.total / entry.count).toFixed(1)}</td></tr>`)
       .join('');
     const valueOf = (equipment) => Number((equipment.enchantments || {})[filter]) || 0;
-    const listed = (filter ? enchanted.filter((equipment) => filter in equipment.enchantments).sort((first, second) => valueOf(second) - valueOf(first)) : enchanted.slice().sort((first, second) => String(first.type).localeCompare(String(second.type), 'zh-Hant') || String(first.name).localeCompare(String(second.name), 'zh-Hant')));
+    // 照屬性排序時，沒附魔的也列出來，才找得到屬性最好的那件
+    const pool = filter ? enchanted.filter((equipment) => filter in equipment.enchantments) : sortBy ? inScope : enchanted;
+    const listed = pool.slice().sort((first, second) => (sortBy ? sortBy(second) - sortBy(first) : filter ? valueOf(second) - valueOf(first) : String(first.type).localeCompare(String(second.type), 'zh-Hant') || String(first.name).localeCompare(String(second.name), 'zh-Hant')));
+    const statsLine = (equipment) =>
+      ENCHANT_STAT_FIELDS.map(([field, label]) => `<span style="margin-right:5px;${field === sortKey || (sortKey === 'intLck' && (field === 'int' || field === 'lck')) ? 'color:#fde68a;font-weight:bold' : 'color:#a1a1aa'}">${label}${Number(equipment[field] || 0).toLocaleString()}</span>`).join('') +
+      (equipment.recyclePrice != null ? `<span style="${sortKey === 'recyclePrice' ? 'color:#fde68a;font-weight:bold' : 'color:#a1a1aa'}">💰${Number(equipment.recyclePrice).toLocaleString()}</span>` : '');
     const chips = (equipment) =>
       Object.entries(equipment.enchantments || {})
         .sort((first, second) => (Number(second[1]) || 0) - (Number(first[1]) || 0))
@@ -19945,12 +19970,14 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     const where = (equipment) => (equipment.equipped == null ? '<span style="color:#888">背包</span>' : `<span style="color:#86efac">${escapeHtml(heroNames.get(equipment.equipped) || `角色 ${equipment.equipped}`)}</span>`);
     const items = listed
       .slice(0, ENCHANT_LIST_LIMIT)
-      .map((equipment) => `<div style="padding:3px 0;border-bottom:1px solid #2a2a30"><div><span style="color:${QUALITY_COLORS[equipment.quality] || '#ddd'}">${escapeHtml(equipment.quality || '')}</span> ${escapeHtml(equipment.type || '')}「${escapeHtml(equipment.name || '')}」・${where(equipment)}</div><div>${chips(equipment)}</div></div>`)
+      .map((equipment) => `<div style="padding:3px 0;border-bottom:1px solid #2a2a30"><div><span style="color:${QUALITY_COLORS[equipment.quality] || '#ddd'}">${escapeHtml(equipment.quality || '')}</span> ${escapeHtml(equipment.type || '')}「${escapeHtml(equipment.name || '')}」・${where(equipment)}</div><div>${statsLine(equipment)}</div>${Object.keys(equipment.enchantments || {}).length ? `<div>${chips(equipment)}</div>` : ''}</div>`)
       .join('');
     box.innerHTML = enchanted.length
       ? `<table style="width:100%;border-collapse:collapse;margin:4px 0"><tr style="color:#aaa"><td style="${cell}">附魔</td><td style="${cell};text-align:right">件數</td><td style="${cell};text-align:right">最高</td><td style="${cell};text-align:right">平均</td></tr>${summaryRows}</table>
-        <div style="color:#aaa;margin-top:6px">${filter ? `有「${escapeHtml(filter)}」的 ${listed.length} 件，高到低` : `有附魔的 ${listed.length} 件`}${listed.length > ENCHANT_LIST_LIMIT ? `（只列前 ${ENCHANT_LIST_LIMIT} 件）` : ''}</div>${items}`
-      : `<div class="hint">這個範圍的 ${inScope.length} 件裝備都沒有附魔</div>`;
+        <div style="color:#aaa;margin-top:6px">${filter ? `有「${escapeHtml(filter)}」的 ${listed.length} 件` : sortBy ? `${listed.length} 件` : `有附魔的 ${listed.length} 件`}${listed.length > ENCHANT_LIST_LIMIT ? `（只列前 ${ENCHANT_LIST_LIMIT} 件）` : ''}</div>${items}`
+      : sortBy && inScope.length
+        ? `<div style="color:#aaa;margin-top:6px">${listed.length} 件（都沒有附魔）</div>${items}`
+        : `<div class="hint">這個範圍的 ${inScope.length} 件裝備都沒有附魔</div>`;
   }
 
   function renderSalesStats() {
@@ -28899,7 +28926,8 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
   // 自用：每種裝備看重的屬性，重量也算（輕一點好用）
   const USE_NAME_WEIGHTS = {
     weapon: [['攻', 0.4], ['防', 0.35], ['重', 0.25]],
-    大衣: [['智', 0.3], ['防', 0.3], ['幸', 0.25], ['重', 0.15]],
+    // 大衣穿來加幸運和智慧，防禦、重量只是附帶
+    大衣: [['幸', 0.4], ['智', 0.4], ['防', 0.1], ['重', 0.1]],
     armor: [['防', 0.5], ['重', 0.3], ['攻', 0.2]],
   };
   // 賣（鍊金）：這種裝備還沒有鍛造紀錄時的權重；有紀錄就用 sellNameWeights 照鍊金公式算
@@ -34296,6 +34324,8 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
   panel.querySelector('[data-role="sales-kind"]').addEventListener('change', renderSalesStats);
   panel.querySelector('[data-role="enchant-filter"]').addEventListener('change', renderEnchantStats);
   panel.querySelector('[data-role="enchant-scope"]').addEventListener('change', renderEnchantStats);
+  panel.querySelector('[data-role="enchant-type"]').addEventListener('change', renderEnchantStats);
+  panel.querySelector('[data-role="enchant-sort"]').addEventListener('change', renderEnchantStats);
   panel.querySelector('[data-field="marketSalesIgnoreText"]').addEventListener('input', renderSalesStats);
   panel.querySelector('[data-role="scratch-scope"]').addEventListener('change', renderScratchStats);
   panel.querySelector('[data-role="draw-scope"]').addEventListener('change', renderDrawStats);
