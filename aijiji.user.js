@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         愛吉吉
 // @namespace    local.auto-clicker
-// @version      7.73
+// @version      7.74
 // @description  原地狩獵，可輔助移動到目標關卡（含子區域與地形切換）；可鍛造；體力與血條低時輔助用道具補給；統計戰鬥傷害、治療、控制、擊殺
 // @match        https://myteam.swordgale.online/*
 // @grant        none
@@ -16548,6 +16548,8 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
       setForgeLimit(Number(event.target.dataset.hero), 'set', event.target.dataset.count);
     } else if (action === 'forge-limit-add') {
       setForgeLimit(Number(event.target.dataset.hero), 'add', event.target.dataset.delta);
+    } else if (action === 'forge-limit-purpose') {
+      setStatus(setForgePurpose(Number(event.target.dataset.hero), event.target.dataset.purpose));
     } else if (action === 'forge-limit-cancel') {
       setForgeLimit(Number(event.target.dataset.hero), 'cancel');
     } else if (action === 'forge-limit-now') {
@@ -26475,6 +26477,7 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     if (limit) {
       Object.assign(plans[heroId], { limitCount: limit, limitTotal: limit });
       if (plans[heroId].backPurpose === undefined) plans[heroId].backPurpose = purposeToReturn(old);
+      if (!(old.limitCount > 0)) plans[heroId].purpose = 'use';
       if (changed) Object.assign(plans[heroId], { backRecipe: original.recipe, backType: original.type || settings.forgeRecipeType });
       else if (plans[heroId].backRecipe === undefined) plans[heroId].backRecipe = '';
       const limitName = String(settings.forgeRecipeName || '').trim();
@@ -26496,7 +26499,7 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     const hero = forgeHeroes.find((candidate) => candidate.id === heroId);
     const plan = plans[heroId];
     const limitText = limit
-      ? `${plan.backName !== undefined ? `，名稱「${plan.name}」` : ''}，敲 ${limit} 次後${
+      ? `${plan.backName !== undefined ? `，名稱「${plan.name}」` : ''}，這幾把做來${FORGE_PURPOSES[forgePurposeOf(plan.purpose)]}，敲 ${limit} 次後${
           plan.backRecipe ? `換回 ${plan.backType || ''} ${plan.backRecipe}${plan.backName !== undefined ? `「${plan.backName || '配方頁的名稱'}」` : ''}` : '移出佇列（沒有原本的配方）'
         }`
       : '';
@@ -29086,6 +29089,7 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
         plan.backType = plan.prevType || '';
       }
       if (!plan.limitCount && count && plan.backPurpose === undefined) plan.backPurpose = purposeToReturn(plan);
+      if (!plan.limitCount && count) plan.purpose = 'use';
       plan.limitCount = count;
       plan.limitTotal = action === 'set' ? count : done + count;
       if (!count) action = 'cancel';
@@ -29117,8 +29121,13 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
         <div style="display:flex;gap:4px;align-items:center;flex-wrap:wrap"><span style="flex:none;color:#a0a0aa">⏱ 這個配方只做</span>${[1, 3, 5, 10]
           .map((count) => `<button data-action="forge-limit-set" data-hero="${row.heroId}" data-count="${count}" style="${small}">${count} 爐</button>`)
           .join('')}</div>
-        <div style="margin-top:2px">${back}</div></div>`;
+        <div style="margin-top:2px">${back}</div>
+        <div class="hint" style="margin:2px 0 0">限量的這幾把預設做來<b>用</b>（不標 💰），做完換回原本的用途；要鍊金的設好後按「改成賣」</div></div>`;
     }
+    const limitSell = forgePurposeOf(row.purpose) === 'sell';
+    const purposeLine = `<div style="display:flex;gap:4px;align-items:center;margin-top:3px">這幾把做來
+        <b style="color:${limitSell ? '#fbbf24' : '#4ade80'}">${limitSell ? '賣（鍊金，標 💰）' : '用（不標 💰）'}</b>
+        <button data-action="forge-limit-purpose" data-hero="${row.heroId}" data-purpose="${limitSell ? 'use' : 'sell'}" style="${small}">改成${limitSell ? '用' : '賣'}</button></div>`;
     const done = Math.max(0, row.limitTotal - row.limitCount);
     const total = Math.max(row.limitTotal, row.limitCount);
     const percent = total ? Math.round((done / total) * 100) : 0;
@@ -29136,6 +29145,7 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
         <button data-action="forge-limit-add" data-hero="${row.heroId}" data-delta="1" style="${small}" title="多做一爐">＋1</button>
         <button data-action="forge-limit-cancel" data-hero="${row.heroId}" style="${small}" title="不限量，一直用這個配方做">取消限量</button>
         <button data-action="forge-limit-now" data-hero="${row.heroId}" style="${small};color:#fbbf24" title="剩下的不做了，下一爐就照「做完 ➜」換回（已經開的爐照常做完）">馬上撤回</button></div>
+      ${purposeLine}
       <div style="display:flex;gap:4px;align-items:center;margin-top:3px">做完 ➜
         <select data-forge-limit-back="${row.heroId}" style="flex:1;min-width:0;padding:1px;color:#fff;background:#2a2a30;border:1px solid #44444c;border-radius:5px">${options}<option value="" ${row.backRecipe ? '' : 'selected'}>移出佇列（停做）</option></select></div>
       ${row.backRecipe ? `<div style="margin-top:2px">${chips(row.backRecipe)}${row.backName !== undefined ? `<span style="color:#fde68a">名稱換回「${escapeHtml(row.backName || '配方頁的名稱')}」</span>` : ''}${row.backPurpose && row.backPurpose !== forgePurposeOf(row.purpose) ? `<span style="color:#fde68a">用途換回做來${FORGE_PURPOSES[row.backPurpose]}</span>` : ''}</div>` : ''}
