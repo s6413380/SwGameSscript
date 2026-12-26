@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         愛吉吉
 // @namespace    local.auto-clicker
-// @version      7.74
+// @version      7.75
 // @description  原地狩獵，可輔助移動到目標關卡（含子區域與地形切換）；可鍛造；體力與血條低時輔助用道具補給；統計戰鬥傷害、治療、控制、擊殺
 // @match        https://myteam.swordgale.online/*
 // @grant        none
@@ -20173,6 +20173,9 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     return (other && other[itemId]) || `#${itemId}`;
   }
 
+  // 開爐前先記下這爐的用途：限量最後一爐開完會馬上換回原本的用途，等回應處理時再讀就讀到換回後的
+  const forgeStartPurposes = new Map();
+
   // 佇列裡用途設「賣」的角色做出來的，成品標 💰，勾選頁可以一次勾起來賣或鍊金
   function forgePurposeOfHero(heroId) {
     try {
@@ -20219,6 +20222,8 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     const hero = ((data && data.heroes) || []).find((candidate) => candidate.id === body.heroId);
     // 自動鍛造收爐後馬上開下一爐，上一爐的成品常常還沒對上；每個角色排多筆，不能用新的蓋掉舊的
     const forges = pendingForgesOf(pending, body.heroId);
+    const purpose = forgeStartPurposes.has(body.heroId) ? forgeStartPurposes.get(body.heroId) : forgePurposeOfHero(body.heroId);
+    forgeStartPurposes.delete(body.heroId);
     forges.push({
       heroId: body.heroId,
       name: body.name,
@@ -20226,7 +20231,7 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
       materials: body.selectedMines.map((mine) => [itemName(mine.itemId), Number(mine.quantity) || 0]),
       time: Date.now(),
       ...(hero ? { heroName: hero.name, skills: { forge: hero.forge, tailor: hero.tailor, craft: hero.craft } } : {}),
-      ...(forgePurposeOfHero(body.heroId) === 'sell' ? { purpose: 'sell' } : {}),
+      ...(purpose === 'sell' ? { purpose: 'sell' } : {}),
       ...(forgeNoUploadNow() ? { noUpload: true } : {}),
       ...(dashboard.profile && dashboard.profile.nickname ? { by: dashboard.profile.nickname } : {}),
     });
@@ -29534,10 +29539,14 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     if (settings.forgeFillGameForm && onForgePage && (await switchGameForgeShop(settings, body.target).catch(() => false))) {
       await fillGameForgeForm(body).catch(() => false);
     }
+    forgeStartPurposes.set(body.heroId, forgePurposeOfHero(body.heroId));
     const result = await requestGameApi('/api/forge', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify(body),
+    }).catch((error) => {
+      forgeStartPurposes.delete(body.heroId);
+      throw error;
     });
     syncGameForge(result, body.heroId);
     return result;
