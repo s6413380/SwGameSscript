@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         愛吉吉
 // @namespace    local.auto-clicker
-// @version      7.77
+// @version      7.78
 // @description  原地狩獵，可輔助移動到目標關卡（含子區域與地形切換）；可鍛造；體力與血條低時輔助用道具補給；統計戰鬥傷害、治療、控制、擊殺
 // @match        https://myteam.swordgale.online/*
 // @grant        none
@@ -13091,6 +13091,13 @@
 
   async function restBenchedHeroes(runId) {
     loadBenchState();
+    // 有勾不出戰名單就只讓勾的休息回去：只是剛好在休息（例如移動前、休息完成時有人慢一步）被當成手動休息的，不跟著休息
+    const chosen = chosenBenchHeroIds(readSettingsFromPanel());
+    if (chosen.length) {
+      const dropped = [...(state.benchedHeroIds || [])].filter((id) => !chosen.includes(id));
+      dropped.forEach((id) => state.benchedHeroIds.delete(id));
+      if (dropped.length) saveBenchState();
+    }
     const ids = [...(state.benchedHeroIds || [])].filter((id) => state.heroStats.get(id)?.actionState === 0);
     for (const id of ids) {
       try {
