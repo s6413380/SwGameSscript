@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         愛吉吉
 // @namespace    local.auto-clicker
-// @version      7.78
+// @version      7.79
 // @description  原地狩獵，可輔助移動到目標關卡（含子區域與地形切換）；可鍛造；體力與血條低時輔助用道具補給；統計戰鬥傷害、治療、控制、擊殺
 // @match        https://myteam.swordgale.online/*
 // @grant        none
@@ -1882,6 +1882,8 @@
       <div class="hint" data-role="name-lyrics-count"></div>
       <div class="row">每天亂取<input data-name-test="dailyRandom" type="number" min="0" max="50" style="flex:none;width:48px">個新名稱來測（0＝用下面的清單）</div>
       <div class="row"><button data-action="name-test-start" style="font-weight:bold">開始測名</button><button data-action="name-test-stop">停止</button><button data-action="name-test-refresh">讀取裝備並更新結果</button><button data-action="name-sheet-refresh" title="重新讀取測名表（跟配方頁的「更新測名表」一樣）">更新測名表</button><button data-action="name-test-export" title="把這個角色、裝備、配方做過的每一件（含原始數值和名稱編碼）複製成文字">複製分析資料</button><button data-action="name-test-xlsx" title="下載 Excel 檔：總覽（每組的名次和 %）＋每組一張做過的每一件">匯出 Excel</button></div>
+      <div class="row"><button data-action="name-test-export-file" title="測名清單、每爐紀錄、標準名換算，加上這些角色做過的裝備數值和配方（「做過最好的」就是從這裡算）存成檔案">匯出自測資料</button><button data-action="name-test-import-file" title="打開「匯出自測資料」存的檔案，合併進這個分頁">匯入</button><input data-role="name-test-import" type="file" accept=".json,application/json" style="display:none"></div>
+      <div class="hint">換瀏覽器、無痕視窗要關之前先匯出；到新的地方匯入就能接著測，隔天也照原本做過最好的數值和換算算</div>
       <textarea data-role="name-test-export" rows="4" readonly style="display:none;width:100%;box-sizing:border-box;color:#fff;background:#2a2a30;border:1px solid #44444c;border-radius:5px"></textarea>
       <div data-role="name-test-status" class="hint"></div>
       <div data-role="name-test-sort"></div>
@@ -16680,6 +16682,10 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
       startNameTest();
     } else if (action === 'name-test-stop') {
       stopNameTest();
+    } else if (action === 'name-test-export-file') {
+      exportNameTestFile();
+    } else if (action === 'name-test-import-file') {
+      panel.querySelector('[data-role="name-test-import"]').click();
     } else if (action === 'name-test-export') {
       copyNameTestAnalysis();
     } else if (action === 'name-test-xlsx') {
@@ -22703,6 +22709,93 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
 
   function saveNameTest(config) {
     writeJsonStorage(NAME_TEST_KEY, config);
+  }
+
+  // 「做過最好的」是從自己的鍛造紀錄算的（雲端裝備沒有角色 id 用不到），所以連這些角色做過的裝備一起帶走
+  function nameTestFileHeroIds(config, calibrations) {
+    const ids = new Set(nameTestHeroIds(config));
+    (config.manualTargets || []).forEach((target) => target && Number(target.heroId) && ids.add(Number(target.heroId)));
+    Object.keys(calibrations).forEach((key) => Number(key.split('|')[0]) && ids.add(Number(key.split('|')[0])));
+    return ids;
+  }
+
+  function exportNameTestFile() {
+    const config = readJsonStorage(NAME_TEST_KEY, null) || {};
+    const calibrations = readJsonStorage(NAME_TEST_CALIBRATION_KEY, {}) || {};
+    const heroIds = nameTestFileHeroIds(loadNameTest(), calibrations);
+    const ownForges = readJsonStorage(OWN_FORGE_MATERIALS_KEY, {}) || {};
+    const equipments = readJsonStorage(FORGED_EQUIPMENTS_KEY, {}) || {};
+    const forges = Object.fromEntries(Object.entries(ownForges).filter(([id, entry]) => entry && !entry.dropped && heroIds.has(Number(entry.heroId)) && equipments[id]));
+    const data = {
+      app: 'aijiji-name-test',
+      exportedAt: new Date().toISOString(),
+      config,
+      calibrations,
+      forges,
+      equipments: Object.fromEntries(Object.keys(forges).map((id) => [id, equipments[id]])),
+    };
+    const blob = new Blob([JSON.stringify(data)], { type: 'application/json' });
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(blob);
+    link.download = `aijiji-name-test-${localDayKey(Date.now())}.json`;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+    setStatus(`已匯出自測資料（${Object.keys(forges).length} 件裝備、${Object.keys(calibrations).length} 組換算）`);
+  }
+
+  function mergeNameTestConfig(local, incoming) {
+    if (!local || (!(local.testLog || []).length && !Object.keys(local.started || {}).length && !(local.manualTargets || []).length)) return incoming;
+    const targetKey = (target) => `${Number(target.heroId)}|${target.type}|${recipeKeyOf(parseRecipeLoosely(target.recipe))}`;
+    const manualTargets = [...new Map([...(local.manualTargets || []), ...(incoming.manualTargets || [])].filter(Boolean).map((target) => [targetKey(target), target])).values()];
+    const started = JSON.parse(JSON.stringify(local.started || {}));
+    Object.entries(incoming.started || {}).forEach(([day, conditions]) => {
+      Object.entries(conditions || {}).forEach(([condition, names]) => {
+        const target = ((started[day] = started[day] || {})[condition] = started[day][condition] || {});
+        Object.entries(names || {}).forEach(([name, count]) => (target[name] = Math.max(Number(target[name]) || 0, Number(count) || 0)));
+      });
+    });
+    const testTimes = { ...(local.testTimes || {}) };
+    Object.entries(incoming.testTimes || {}).forEach(([key, times]) => {
+      testTimes[key] = [...new Set([...(Array.isArray(testTimes[key]) ? testTimes[key] : []), ...(Array.isArray(times) ? times : [])])].sort((first, second) => first - second);
+    });
+    return { ...local, manualTargets, started, testTimes, testLog: [...new Set([...(local.testLog || []), ...(incoming.testLog || [])])] };
+  }
+
+  function importNameTestText(textContent) {
+    const data = parseJsonText(textContent);
+    if (!data || data.app !== 'aijiji-name-test' || typeof data.forges !== 'object' || typeof data.equipments !== 'object') {
+      setStatus('這不是自測資料的匯出檔');
+      return;
+    }
+    if (nameTestRunner.running) {
+      setStatus('測名執行中，先按「停止」再匯入');
+      return;
+    }
+    const ownForges = readJsonStorage(OWN_FORGE_MATERIALS_KEY, {}) || {};
+    const equipments = readJsonStorage(FORGED_EQUIPMENTS_KEY, {}) || {};
+    let added = 0;
+    Object.entries(data.forges || {}).forEach(([id, entry]) => {
+      const equipment = (data.equipments || {})[id];
+      if (ownForges[id] || !entry || !Array.isArray(entry.materials) || !equipment) return;
+      ownForges[id] = entry;
+      if (!equipments[id]) equipments[id] = equipment;
+      added++;
+    });
+    writeJsonStorage(FORGED_EQUIPMENTS_KEY, equipments);
+    writeJsonStorage(OWN_FORGE_MATERIALS_KEY, ownForges);
+    // 同一組換算留比較新的那天
+    const calibrations = readJsonStorage(NAME_TEST_CALIBRATION_KEY, {}) || {};
+    let calibrated = 0;
+    Object.entries(data.calibrations || {}).forEach(([key, calibration]) => {
+      if (!calibration || !calibration.day) return;
+      if (calibrations[key] && String(calibrations[key].day) >= String(calibration.day)) return;
+      calibrations[key] = calibration;
+      calibrated++;
+    });
+    writeJsonStorage(NAME_TEST_CALIBRATION_KEY, calibrations);
+    if (data.config && typeof data.config === 'object') saveNameTest(mergeNameTestConfig(readJsonStorage(NAME_TEST_KEY, null), data.config));
+    renderNameTest();
+    setStatus(`已匯入自測資料：新增 ${added} 件裝備、${calibrated} 組換算`);
   }
 
   function nameTestCandidates(config) {
@@ -33979,6 +34072,11 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     const [selected] = event.target.files;
     event.target.value = '';
     if (selected) selected.text().then(importSkillDexText);
+  });
+  panel.querySelector('[data-role="name-test-import"]').addEventListener('change', (event) => {
+    const [selected] = event.target.files;
+    event.target.value = '';
+    if (selected) selected.text().then(importNameTestText);
   });
   panel.querySelector('[data-role="alloy-test-import"]').addEventListener('change', (event) => {
     const [selected] = event.target.files;
