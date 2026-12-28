@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         愛吉吉
 // @namespace    local.auto-clicker
-// @version      7.79
+// @version      7.80
 // @description  原地狩獵，可輔助移動到目標關卡（含子區域與地形切換）；可鍛造；體力與血條低時輔助用道具補給；統計戰鬥傷害、治療、控制、擊殺
 // @match        https://myteam.swordgale.online/*
 // @grant        none
@@ -1597,7 +1597,7 @@
           </div>
           <div class="row"><input data-field="equipApiAllowedNames" placeholder="留空＝閒置裝備都能用"><button data-action="load-equipment-choices">勾選</button></div>
           <div data-role="equipment-choices" class="choices"></div>
-          <div class="hint">從閒置中的裝備挑同類型、耐久最高的；先脫下舊的再穿上新的，每步間隔 1～3 秒，記在「紀錄」頁</div>
+          <div class="hint">從閒置中的裝備挑同類型、耐久夠的：先挑數值最接近的（有設下限＝剛好過下限的，沒設＝跟換下來那件最像的），差不多近（5% 內）就先穿早鍛造的，不會挑最高的；先脫下舊的再穿上新的，每步間隔 1～3 秒，記在「紀錄」頁</div>
         </div>
       </fieldset>
       <div data-equip-mode="button">
@@ -8279,17 +8279,43 @@
     return settings.equipRuleEnabled ? matchesEquipRule(settings, equipment) : isAllowedEquipment(equipAllowedNames(settings), equipment);
   }
 
-  // 個別設定的角色在同部位、持法允許的類型裡挑，同類型優先，再挑耐久最高；
-  // 沒開個別設定的照舊：同類型（或同名）、閒置中、耐久夠的裡面挑耐久最高的
+  // 差距在這個比例內當成一樣近，改比鍛造時間；數值幾乎不會剛好相等，不分級的話鍛造時間永遠比不到
+  const EQUIP_DISTANCE_STEP = 0.05;
+
+  // 換上的優先順序：數值最接近的（有設下限＝超過下限最少，沒設＝跟換下來那件差最少），一樣近就先穿早鍛造的。
+  // 以前挑耐久最高的，剛鍛造好的滿耐久，馬上就被穿走
+  function closestEquipment(candidates, limits, reference) {
+    const stats = ['atk', 'def', 'int', 'lck'];
+    const hasMinimum = stats.some((stat) => (Number((limits[stat] || {}).min) || 0) > 0);
+    const valueOf = (equipment, stat) => Number(equipment[stat]) || 0;
+    const referenceTotal = reference ? stats.reduce((sum, stat) => sum + valueOf(reference, stat), 0) : 0;
+    const distanceOf = (equipment) => {
+      if (hasMinimum) return equipSupplyDistance({ limits }, equipment);
+      if (!referenceTotal) return 0;
+      return stats.reduce((sum, stat) => sum + Math.abs(valueOf(equipment, stat) - valueOf(reference, stat)), 0) / referenceTotal;
+    };
+    const ranked = candidates.map((equipment) => ({
+      equipment,
+      step: Math.floor(distanceOf(equipment) / EQUIP_DISTANCE_STEP),
+      craftedAt: Date.parse(equipment.craftedTime) || 0,
+    }));
+    ranked.sort((first, second) => first.step - second.step || first.craftedAt - second.craftedAt || first.equipment.id - second.equipment.id);
+    return ranked.length ? ranked[0].equipment : null;
+  }
+
+  // 個別設定的角色在同部位、持法允許的類型裡挑，同類型優先；沒開個別設定的在同類型（或同名）裡挑。
+  // 都只看閒置中、耐久夠的，再照 closestEquipment 的順序
   function findReplacementEquipment(settings, worn) {
     const heroId = worn.equipped;
     const plan = equipHeroPlan(settings, heroId);
     const part = plan && equipPartOf(worn.type);
-    if (part) return pickIdleEquipment(settings, plan, part, heroId, worn.type);
+    // 補穿時傳進來的只有編號和類型，數值要從清單找
+    const reference = state.equipments.find((equipment) => equipment.id === worn.id) || worn;
+    if (part) return pickIdleEquipment(settings, plan, part, heroId, worn.type, reference);
     const blocked = autoEquipBlockedIds(settings);
-    return state.equipments
-      .filter((equipment) => isReplacementCandidate(settings, worn, equipment, blocked))
-      .reduce((best, equipment) => (!best || equipment.dur > best.dur ? equipment : best), null);
+    const wornPart = equipPartOf(worn.type);
+    const limits = wornPart ? equipSupplySpec(settings, { heroId, part: wornPart, heldType: worn.type, worn }).limits : {};
+    return closestEquipment(state.equipments.filter((equipment) => isReplacementCandidate(settings, worn, equipment, blocked)), limits, reference);
   }
 
   // 這件閒置裝備能不能拿來換掉 worn：跟上面換裝挑選的條件一樣（個別設定的持法、類型、指定裝備、數值、附魔，共用的同名、勾選清單、耐久門檻）
@@ -8354,26 +8380,21 @@
       .join('；');
   }
 
-  function pickIdleEquipment(settings, plan, part, heroId, preferredType) {
+  function pickIdleEquipment(settings, plan, part, heroId, preferredType, reference = null) {
     const types = equipPartTypes(plan, part, preferredType);
-    const rank = (equipment) => [equipment.type === preferredType ? 1 : 0, equipment.dur];
     const blocked = autoEquipBlockedIds(settings);
-    return state.equipments
-      .filter(
-        (equipment) =>
-          equipment.equipped === null &&
-          equipment.state === 0 &&
-          !blocked.has(equipment.id) &&
-          types.includes(equipment.type) &&
-          isAllowedForPart(settings, plan, part, equipment) &&
-          equipment.dur >= equipmentMinDurability(settings, heroId, equipment)
-      )
-      .reduce((best, equipment) => {
-        if (!best) return equipment;
-        const [firstType, firstDur] = rank(equipment);
-        const [secondType, secondDur] = rank(best);
-        return firstType > secondType || (firstType === secondType && firstDur > secondDur) ? equipment : best;
-      }, null);
+    const candidates = state.equipments.filter(
+      (equipment) =>
+        equipment.equipped === null &&
+        equipment.state === 0 &&
+        !blocked.has(equipment.id) &&
+        types.includes(equipment.type) &&
+        isAllowedForPart(settings, plan, part, equipment) &&
+        equipment.dur >= equipmentMinDurability(settings, heroId, equipment)
+    );
+    const sameType = candidates.filter((equipment) => equipment.type === preferredType);
+    const { limits } = equipSupplySpec(settings, { heroId, part, heldType: preferredType, worn: null });
+    return closestEquipment(sameType.length ? sameType : candidates, limits, reference);
   }
 
   // 雙持兩把、其他部位一把；雙手武器、雙持時盾牌不用補
@@ -8421,7 +8442,7 @@
         if (part.id !== 'weapon' && state.equipments.some((equipment) => equipment.equipped === heroId && fillKnocksWeaponKeys.has(`${fillKey(heroId, part)}:${equipment.type}`))) continue;
         // 雙持少一把：照另一手拿的類型補（兩把太刀的就補太刀）
         const held = state.equipments.find((equipment) => equipment.equipped === heroId && part.types.includes(equipment.type));
-        return { heroId, part, worn, replacement: pickIdleEquipment(settings, plan, part, heroId, held ? held.type : null) };
+        return { heroId, part, worn, replacement: pickIdleEquipment(settings, plan, part, heroId, held ? held.type : null, held) };
       }
     }
     return null;
