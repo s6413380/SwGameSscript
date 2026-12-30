@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         愛吉吉
 // @namespace    local.auto-clicker
-// @version      7.81
+// @version      7.82
 // @description  原地狩獵，可輔助移動到目標關卡（含子區域與地形切換）；可鍛造；體力與血條低時輔助用道具補給；統計戰鬥傷害、治療、控制、擊殺
 // @match        https://myteam.swordgale.online/*
 // @grant        none
@@ -5694,18 +5694,40 @@
     return `#${bytesToBase64(crypto.getRandomValues(new Uint8Array(9))).replace(/[+/=]/g, '').slice(0, 10)}`;
   }
 
+  // 送出逾時的那筆可能還在雲端排隊，隔一下多看幾次
+  const TRANSFER_WRITTEN_CHECK_GAPS = [0, 8000, 15000];
+  async function transferRowWritten(settings, key) {
+    for (const gap of TRANSFER_WRITTEN_CHECK_GAPS) {
+      if (gap) await wait(gap);
+      try {
+        const page = await cloudRequest(`${cloudUrlOf(settings)}?only=transfers&after_transfers=-100`);
+        if (((page.transfers && page.transfers.rows) || []).some((candidate) => String(candidate[0]) === key)) return true;
+      } catch {
+        // 這次也連不上，下一次再看
+      }
+    }
+    return false;
+  }
+
   async function postTransferEvent(settings, transfer, eventName) {
     const plain = [`${transfer.id}:${eventName}`, transfer.id, transfer.from, transfer.to, transfer.amount, transfer.mine, transfer.token, eventName, Date.now()];
     const secret = String(settings.transferSecret || '');
     // 加密的列，雲端署名也不寫暱稱，免得看得出是誰在轉
     const row = secret ? await encryptTransferRow(secret, [...plain, cloudContributor(settings)]) : plain;
-    const result = await cloudRequest(cloudUrlOf(settings), {
-      method: 'POST',
-      body: JSON.stringify({
-        contributor: secret ? '加密' : cloudContributor(settings),
-        transfers: [row],
-      }),
-    });
+    let result;
+    try {
+      result = await cloudRequest(cloudUrlOf(settings), {
+        method: 'POST',
+        body: JSON.stringify({
+          contributor: secret ? '加密' : cloudContributor(settings),
+          transfers: [row],
+        }),
+      });
+    } catch (error) {
+      // 雲端常常已經寫進去、只是回應沒回來；直接放棄的話對方照樣掛單，這邊卻不等了
+      if (await transferRowWritten(settings, String(row[0]))) return;
+      throw error;
+    }
     if (!result.added || result.added.transfers === undefined) throw new Error('雲端試算表是舊版，沒有轉帳分頁（要更新 Apps Script 並重新部署）');
   }
 
@@ -25887,12 +25909,38 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     writeJsonStorage(CLOUD_STATE_KEY, saved);
   }
 
-  function cloudGrowthRows() {
+  // 等級只會往上，比之前低這麼多級就是轉生重練了；雲端只要最後一次轉生之後的（跟 cloud-sheet.gs 一樣）
+  const REINCARNATE_LEVEL_DROP = 5;
+
+  // 回傳最後一次轉生後第一筆的時間，沒轉生過是 0
+  function reincarnatedAt(history) {
+    let highest = 0;
+    let startedAt = 0;
+    history
+      .filter((rec) => !rec.legacy && rec.t > 0)
+      .sort((first, second) => first.t - second.t || first.to - second.to)
+      .forEach((rec) => {
+        if (highest - rec.to >= REINCARNATE_LEVEL_DROP) {
+          startedAt = rec.t;
+          highest = rec.to;
+        } else highest = Math.max(highest, rec.to);
+      });
+    return startedAt;
+  }
+
+  // 轉生後同一級會再升一次，鍵跟轉生前一樣；記「傳過了」時加上時間才分得出來
+  function growthSentKey(row, reincarnated) {
+    return reincarnated.has(String(row[1])) ? `${row[0]}@${row[10]}` : row[0];
+  }
+
+  function cloudGrowthRows(reincarnated = new Set()) {
     const rows = [];
     Object.entries(growthTracker.exportShare({ ownOnly: true }).heroes).forEach(([heroId, { meta, history }]) => {
       const info = meta || {};
+      const startedAt = reincarnatedAt(history);
+      if (startedAt) reincarnated.add(String(heroId));
       history.forEach((rec) => {
-        if (rec.legacy) return;
+        if (rec.legacy || (startedAt && (rec.t || 0) < startedAt)) return;
         rows.push([
           `${heroId}:${rec.from}-${rec.to}`, heroId, info.name || '', info.type || '', info.typeId || '', info.tier || '', info.potential || '',
           rec.from, rec.to, rec.place || '', rec.t || 0, JSON.stringify(rec.d),
@@ -26088,7 +26136,7 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
       try {
         return await cloudRequestTimed(url, options);
       } catch (error) {
-        const network = error instanceof TypeError || /45 秒沒回應|Failed to fetch|NetworkError|HTTP 5\d\d/.test(error.message);
+        const network = error instanceof TypeError || /45 秒沒回應|Failed to fetch|NetworkError|HTTP 5\d\d|雲端忙碌中/.test(error.message);
         if (!network || attempt >= CLOUD_RETRY_GAPS.length) throw error;
         await wait(randomGap(...CLOUD_RETRY_GAPS[attempt]));
       }
@@ -26130,7 +26178,8 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
       const saved = loadCloudState(url);
       const sentGrowth = new Set(saved.sentGrowth);
       const sentEquipments = new Set(saved.sentEquipments.map(String));
-      const growth = cloudGrowthRows().filter((row) => !sentGrowth.has(row[0]));
+      const reincarnated = new Set();
+      const growth = cloudGrowthRows(reincarnated).filter((row) => !sentGrowth.has(growthSentKey(row, reincarnated)));
       const equipment = cloudEquipmentRows(saved.equipmentColumns || [], settings.forgeSellNoUpload).filter((row) => !sentEquipments.has(String(row[0])));
       const sentPlaces = new Set(saved.sentPlaces);
       const places = cloudPlaceRows().filter((row) => !sentPlaces.has(row[0]));
@@ -26145,7 +26194,7 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
         });
         uploaded += (result.added.growth || 0) + (result.added.equipment || 0) + (result.added.places || 0);
         if (result.columns) saved.equipmentColumns = cloudEquipmentColumns(result);
-        growthBatch.forEach((row) => sentGrowth.add(row[0]));
+        growthBatch.forEach((row) => sentGrowth.add(growthSentKey(row, reincarnated)));
         equipmentBatch.forEach((row) => sentEquipments.add(String(row[0])));
         // 舊版試算表沒有地圖分頁（回應裡沒有 places），先不記成已傳，更新試算表後會補傳
         if (result.added.places !== undefined) placeBatch.forEach((row) => sentPlaces.add(row[0]));
@@ -26241,7 +26290,7 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
         if ([page.growth, page.equipment, placePage, conditionPage, drawPage, scratchPage].every((part) => part.rows.length < CLOUD_PAGE_ROWS)) break;
       }
       const time = new Date().toLocaleTimeString('zh-TW', { hour12: false });
-      setCloudStatus(`上次同步 ${time}：上傳 ${uploaded} 筆、下載新增 ${downloaded} 筆；雲端共 ${saved.growthRow} 筆升級、${saved.equipmentRow} 件裝備、${saved.placeRow} 筆地圖、${saved.conditionRow} 種異常、${saved.drawRow} 筆抽卡、${saved.scratchRow} 次刮刮樂`);
+      setCloudStatus(`上次同步 ${time}：上傳 ${uploaded} 筆、下載新增 ${downloaded} 筆；雲端累計 ${saved.growthRow} 筆升級、${saved.equipmentRow} 件裝備、${saved.placeRow} 筆地圖、${saved.conditionRow} 種異常、${saved.drawRow} 筆抽卡、${saved.scratchRow} 次刮刮樂`);
       if (downloaded && activeTab === 'growth') renderGrowthSummary();
       if (downloaded && activeTab === 'material') renderMaterialSummary();
       if (downloaded && activeTab === 'draw') renderDrawStats();
