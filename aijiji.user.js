@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         愛吉吉
 // @namespace    local.auto-clicker
-// @version      7.80
+// @version      7.81
 // @description  原地狩獵，可輔助移動到目標關卡（含子區域與地形切換）；可鍛造；體力與血條低時輔助用道具補給；統計戰鬥傷害、治療、控制、擊殺
 // @match        https://myteam.swordgale.online/*
 // @grant        none
@@ -389,6 +389,8 @@
     huntReactMaxSeconds: 3,
     // 經驗加倍活動時打快一點：反應時間換成下面這組，低調模式的延遲、休息和小號放慢都先不管
     expBoostEnabled: false,
+    // 一次吃幾張經驗加倍：1 張 1 小時，連著算
+    expBoostSheets: 1,
     expBoostReactMinSeconds: 0.45,
     expBoostReactMaxSeconds: 1.35,
     // 經驗加倍時偶爾多愣一下：機率（%）和多等的秒數（隨機）
@@ -1396,9 +1398,10 @@
       <label>冷卻結束後再等 ${numberInput('huntReactMinSeconds', 'min="0" step="0.5"')} ～ ${numberInput('huntReactMaxSeconds', 'min="0" step="0.5"')} 秒（隨機）才打</label>
       <div class="hint">冷卻結束後隔一下才按。這是打怪頻率最大的變數：1～3 秒一輪約 13 秒，0.5～1.5 秒約快 8%。三個帳號輔助同步</div>
       <label class="row"><input data-field="expBoostEnabled" type="checkbox" style="flex:none;width:auto"> <b>經驗加倍模式</b>：冷卻結束後只等 ${numberInput('expBoostReactMinSeconds', 'min="0" step="0.001"')} ～ ${numberInput('expBoostReactMaxSeconds', 'min="0" step="0.001"')} 秒就打</label>
+      <div class="row">　一次吃 ${numberInput('expBoostSheets', 'min="1" max="24" step="1"')} 張（1 張 1 小時，連著算）</div>
       <div class="row" data-role="exp-boost-left" style="display:none;color:#fcd34d;font-weight:bold"></div>
       <div class="row">　偶爾分心：每輪 ${numberInput('expBoostPausePercent', 'min="0" max="100" step="0.1"')} % 機率多等 ${numberInput('expBoostPauseMinSeconds', 'min="0" step="0.001"')} ～ ${numberInput('expBoostPauseMaxSeconds', 'min="0" step="0.001"')} 秒（0%＝不分心）</div>
-      <div class="hint">活動期間用：勾著的時候打怪不加低調模式的延遲和休息（含睡覺時段）、小號也不放慢，打得最快。勾了 1 小時後輔助取消（重新勾就再算 1 小時）。等待秒數偏向最小值：0.45～1.35 一半落在 0.45～0.68，偶爾才到 1.35；「偶爾分心」照設定的機率再多等一段</div>
+      <div class="hint">活動期間用：勾著的時候打怪不加低調模式的延遲和休息（含睡覺時段）、小號也不放慢，打得最快。吃幾張就填幾張，滿張數的小時數後輔助取消（重新勾就重新算）；進行中改張數會直接加減時間，例如 1 改 3 就多 2 小時。插件只算時間，不會幫你吃道具。等待秒數偏向最小值：0.45～1.35 一半落在 0.45～0.68，偶爾才到 1.35；「偶爾分心」照設定的機率再多等一段</div>
       <label class="row"><input data-field="lowProfileEnabled" type="checkbox" style="flex:none;width:auto"> <b>低調模式</b>（放慢節奏）</label>
       <div class="row">玩法 <select data-field="lowProfileStyle" style="flex:1;min-width:0;padding:3px;color:#fff;background:#2a2a30;border:1px solid #44444c;border-radius:5px"><option value="serious">認真玩：一段一段長時間玩</option><option value="casual">休閒：每小時玩一點，離開時偶爾回來點幾下</option><option value="auto">輔助：認真時段認真玩，其他時間休閒</option></select></div>
       <div class="row">輔助：每天 <input data-field="lowProfileSeriousHours" placeholder="20-24" style="width:110px;flex:none"> 點認真玩（可寫多段 12-13,20-24；每天前後飄 30 分鐘）</div>
@@ -6233,6 +6236,7 @@
     'transferTurnMode',
     'huntReactMinSeconds',
     'huntReactMaxSeconds',
+    'expBoostSheets',
     'expBoostEnabled',
     'expBoostReactMinSeconds',
     'expBoostReactMaxSeconds',
@@ -13527,13 +13531,33 @@
     setStatus(`主帳號：${dashboard.profile.nickname}${settings.syncAccountsEnabled ? '（其他帳號 10 秒內變小號）' : '（其他帳號也要填一樣的名稱）'}`);
   }
 
-  // 經驗加倍勾了 1 小時就關掉，免得活動結束後忘了關、一直用最快的速度打。
+  // 經驗加倍滿了吃的張數（1 張 1 小時）就關掉，免得活動結束後忘了關、一直用最快的速度打。
   // 結束時間記在這個帳號的 localStorage（同帳號分頁共用）；其他帳號被同步勾上時各自從那時算起
   const EXP_BOOST_UNTIL_KEY = 'aijijiExpBoostUntil';
   const EXP_BOOST_MILLISECONDS = 3600000;
 
-  function startExpBoostHour() {
-    writeJsonStorage(EXP_BOOST_UNTIL_KEY, Date.now() + EXP_BOOST_MILLISECONDS);
+  // 現在這段時間是照幾張算的；同帳號兩個分頁都收到改張數時，第二個看到已經改過就不會重複加
+  const EXP_BOOST_SHEETS_KEY = 'aijijiExpBoostSheets';
+  const EXP_BOOST_MAX_SHEETS = 24;
+
+  function expBoostSheets(settings) {
+    return Math.min(EXP_BOOST_MAX_SHEETS, Math.max(1, Math.round(Number(settings.expBoostSheets) || 1)));
+  }
+
+  function startExpBoost(settings) {
+    const sheets = expBoostSheets(settings);
+    writeJsonStorage(EXP_BOOST_SHEETS_KEY, sheets);
+    writeJsonStorage(EXP_BOOST_UNTIL_KEY, Date.now() + sheets * EXP_BOOST_MILLISECONDS);
+  }
+
+  // 進行中改張數：差幾張就加減幾小時，已經過的時間照算
+  function changeExpBoostSheets(settings) {
+    if (!settings.expBoostEnabled || expBoostRemaining() <= 0) return;
+    const sheets = expBoostSheets(settings);
+    const difference = sheets - (Number(readJsonStorage(EXP_BOOST_SHEETS_KEY, 1)) || 1);
+    if (!difference) return;
+    writeJsonStorage(EXP_BOOST_SHEETS_KEY, sheets);
+    writeJsonStorage(EXP_BOOST_UNTIL_KEY, Date.now() + Math.max(0, expBoostRemaining() + difference * EXP_BOOST_MILLISECONDS));
   }
 
   // 結束時間留著不清掉：同帳號開兩個分頁時，先到點的分頁清成 0 的話，另一個還勾著的分頁會當成剛勾、重算 1 小時
@@ -13543,7 +13567,9 @@
 
   function expBoostLeftText(remaining) {
     const seconds = Math.max(0, Math.ceil(remaining / 1000));
-    return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
+    const hours = Math.floor(seconds / 3600);
+    const minutes = Math.floor((seconds % 3600) / 60);
+    return `${hours ? `${hours}:${String(minutes).padStart(2, '0')}` : minutes}:${String(seconds % 60).padStart(2, '0')}`;
   }
 
   function expBoostRemaining() {
@@ -13563,8 +13589,8 @@
     }
     let until = Number(readJsonStorage(EXP_BOOST_UNTIL_KEY, 0)) || 0;
     if (!until) {
-      startExpBoostHour();
-      until = Date.now() + EXP_BOOST_MILLISECONDS;
+      startExpBoost(settings);
+      until = Date.now() + expBoostSheets(settings) * EXP_BOOST_MILLISECONDS;
     }
     const remaining = until - Date.now();
     if (remaining > 0) {
@@ -13573,8 +13599,9 @@
     }
     setPanelField('expBoostEnabled', false);
     show('');
-    setStatus('經驗加倍模式滿 1 小時，已輔助取消，打怪速度回到平常');
-    showToast('經驗加倍模式滿 1 小時，已輔助取消');
+    const hours = Number(readJsonStorage(EXP_BOOST_SHEETS_KEY, 1)) || 1;
+    setStatus(`經驗加倍模式滿 ${hours} 小時，已輔助取消，打怪速度回到平常`);
+    showToast(`經驗加倍模式滿 ${hours} 小時，已輔助取消`);
   }
 
   // 刷王的認真模式跟經驗加倍一樣打最快；刷完會取消勾選來回刷王，自然回到平常速度
@@ -34243,7 +34270,12 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     if (event.target.dataset.field === 'assistModeEnabled') applyAssistMode();
     if (event.target.dataset.field === 'expBoostEnabled') {
       if (!event.target.checked) endExpBoostHour();
-      else if (event.isTrusted || expBoostRemaining() <= 0) startExpBoostHour();
+      else if (event.isTrusted || expBoostRemaining() <= 0) startExpBoost(readSettingsFromPanel());
+    }
+    if (event.target.dataset.field === 'expBoostSheets') {
+      const settings = readSettingsFromPanel();
+      changeExpBoostSheets(settings);
+      checkExpBoostExpiry(settings);
     }
     // 改了收爐方式：鍛造可能正照舊設定睡到很久以後（例如等全部好），叫它起來照新設定重算
     if (/^forgeCollect/.test(event.target.dataset.field || '')) {
