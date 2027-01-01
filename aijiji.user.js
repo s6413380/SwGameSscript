@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         愛吉吉
 // @namespace    local.auto-clicker
-// @version      7.83
+// @version      7.84
 // @description  原地狩獵，可輔助移動到目標關卡（含子區域與地形切換）；可鍛造；體力與血條低時輔助用道具補給；統計戰鬥傷害、治療、控制、擊殺
 // @match        https://myteam.swordgale.online/*
 // @grant        none
@@ -646,6 +646,9 @@
     forgeBuffItems: '魔爪、保力達蠻牛',
     // 只有這些角色用（角色 id，逗號分隔；在鍛造計畫、角色清單逐個勾）
     forgeBuffHeroIds: '',
+    // 珍貴材料只准限量用；預設關，免得別人更新後原本在做的配方突然停掉
+    forgeGuardEnabled: false,
+    forgeGuardMaterials: '寒霜之心、地鼠核心',
     recipeNameAdjust: true,
     forgeRecipeType: '單手劍',
     // API 鍛造：勾選的角色輪流用配方開爐；開幾爐（0＝不限）。名稱不能叫 forgeApi…，那是鍛造體力補給的欄位
@@ -1516,6 +1519,8 @@
         <div class="hint" style="margin-top:0">每個角色類型旁邊的「用途」選 <b>用</b> 或 <b>賣</b>：<b>用</b>＝自己用（武器挑攻防、大衣挑智防幸，重量也算）；<b style="color:#fbbf24">賣</b>＝做來鍊金（挑攻防智幸耐總和高的名稱，不管重量）。新增角色到「配方」頁 ④ 給誰用 按「加入」</div>
         <div class="row"><label style="flex:none"><input data-field="forgeBuffEnabled" type="checkbox" style="width:auto"> 開爐前用效率道具</label><input data-field="forgeBuffItems" placeholder="魔爪、保力達蠻牛" style="flex:1;min-width:0"></div>
         <div class="hint">勾了之後在下面每張角色卡片、配方頁「④ 給誰用」逐個勾「道具」，只有勾的角色會用。還有效（剩 10 分鐘以上）就不用；只用效果寫鍛造、裁縫、工藝、效率的，挖礦用的不會浪費在這裡</div>
+        <div class="row"><label style="flex:none"><input data-field="forgeGuardEnabled" type="checkbox" style="width:auto"> 珍貴材料只准限量用</label><input data-field="forgeGuardMaterials" placeholder="寒霜之心、地鼠核心" style="flex:1;min-width:0"></div>
+        <div class="hint">配方有這些材料時，卡片上要設「這個配方只做 N 爐」才會開爐；用途是「賣」（鍊金）的還要名稱是測名表今天的頂名，不然限量也不開。擋下的角色先跳過，材料不會用掉。只管輔助鍛造佇列，自測名稱、合金測試和遊戲鍛造頁自己按的不擋</div>
         <div data-role="forge-plan-overview" style="font-size:12px"></div>
       </fieldset>
       <fieldset class="group" data-fold="closed">
@@ -29797,7 +29802,8 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
       if (!target) throw new Error('鍛造欄位都在用（欄位數不對的話到「輔助鍛造」頁改）');
       const plan = { type: settings.forgeRecipeType, recipe: settings.forgeRecipe, name: settings.forgeRecipeName };
       const { body, summary, forgesLeft } = await buildForgeRequest(plan, heroId, target);
-      if (!window.confirm(`用 ${hero.name} 在第 ${target} 個鍛造欄位鍛造\n${summary}\n確定送出？`)) return;
+      const guarded = guardedMaterials(settings, plan.recipe).join('、');
+      if (!window.confirm(`${guarded ? `⚠ 這一爐會用掉珍貴材料：${guarded}\n` : ''}用 ${hero.name} 在第 ${target} 個鍛造欄位鍛造\n${summary}\n確定送出？`)) return;
       await sendForge(body);
       setStatus(`已開始鍛造 ${summary}${forgesLeft === null ? '' : `，材料還夠 ${forgesLeft} 爐`}`);
       refreshForgeHeroes(true).catch(() => {});
@@ -30540,6 +30546,28 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     return Boolean(hero.selected) || (state.huntTeamIds || []).includes(hero.id);
   }
 
+  // 配方裡被保護的珍貴材料
+  function guardedMaterials(settings, recipeText) {
+    if (!settings.forgeGuardEnabled) return [];
+    const guarded = String(settings.forgeGuardMaterials || '').split(/[、,，\n]/).map((name) => name.trim()).filter(Boolean);
+    return parseRecipeLoosely(recipeText).map(([name]) => name).filter((name) => guarded.some((keyword) => name.includes(keyword)));
+  }
+
+  // 只認測名表：自測的 % 是跟自己比，會偏高，拿來放行珍貴材料不保險
+  function isTopNameToday(type, name) {
+    const entry = sheetNamesToday(type)[String(name || '').trim()];
+    return Boolean(entry && entry.good && nameUsageClass(entry.w, type).rank >= 700);
+  }
+
+  // 珍貴材料現在不能用的原因；可以開爐就回空字串
+  function forgeGuardProblem(settings, heroId, plan) {
+    const materials = guardedMaterials(settings, plan.recipe).join('、');
+    if (!materials) return '';
+    if (!((forgeByApiPlans(settings)[heroId] || {}).limitCount > 0)) return `配方有${materials}，沒設限量不開爐`;
+    if (plan.purpose === 'sell' && !isTopNameToday(plan.type, plan.name)) return `配方有${materials}，用途是賣（鍊金）而且「${plan.name}」不是今天的頂名，不開爐`;
+    return '';
+  }
+
   function canStartForge(hero) {
     return !hero.actionState && !inHuntTeam(hero);
   }
@@ -30581,6 +30609,8 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
       if (!recipe.length) problems.push('還沒設定配方，輪到它時會暫停');
       if (!String(plan.name || '').trim()) problems.push('沒有名稱');
       if (cap && total > cap) problems.push(`材料 ${total} 超過${plan.type}上限 ${cap}`);
+      const guardProblem = forgeGuardProblem(settings, heroId, plan);
+      if (guardProblem) problems.push(guardProblem);
       return {
         heroId,
         name: hero ? hero.name : `角色 ${heroId}`,
@@ -31265,6 +31295,8 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
           try {
             const plan = forgeApiPlan(settings, hero.id);
             if (!plan.recipe) throw new Error('還沒設定配方');
+            const guardProblem = forgeGuardProblem(settings, hero.id, plan);
+            if (guardProblem) throw new Error(guardProblem);
             request = await buildForgeRequest(plan, hero.id, freeShop, items);
             idle = hero;
             break;
@@ -34450,6 +34482,10 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
     }
     if (event.target.dataset.field === 'forgeShopSlots') renderForgePlanOverview();
     // 自動換名稱的門檻改了：鍛造正在等好名稱的話馬上再看一次，不用等下一輪
+    if (['forgeGuardEnabled', 'forgeGuardMaterials'].includes(event.target.dataset.field)) {
+      renderForgePlanOverview();
+      if (forgeRunner.running) wakeForgeRunner();
+    }
     if (['forgeAutoNamePercent', 'forgeAutoNameEnabled', 'forgeAutoNameKeepOld'].includes(event.target.dataset.field)) {
       forgeRunner.namePickAt = 0;
       wakeForgeRunner();
