@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         愛吉吉
 // @namespace    local.auto-clicker
-// @version      7.82
+// @version      7.83
 // @description  原地狩獵，可輔助移動到目標關卡（含子區域與地形切換）；可鍛造；體力與血條低時輔助用道具補給；統計戰鬥傷害、治療、控制、擊殺
 // @match        https://myteam.swordgale.online/*
 // @grant        none
@@ -2232,6 +2232,11 @@
       <div data-role="player-watched" style="font-size:12px"></div>
       <div class="subhead">最近遇到的玩家</div>
       <div data-role="player-seen" style="font-size:12px;max-height:200px;overflow:auto"></div>
+      <div class="subhead">掃戰報（哪張地圖有誰）</div>
+      <div class="row">起始編號<input data-role="report-scan-from" inputmode="numeric" placeholder="留空＝找最新的" style="flex:1;min-width:0"><button data-action="report-scan">掃最新 100 筆</button></div>
+      <div class="hint">從最新的戰報往回讀 100 筆，照地圖列出玩家、層數、時間。大約 1～2 分鐘，遇到驗證或讀不到就停。結果重新整理就清掉，不會上傳</div>
+      <div data-role="report-scan-status" style="font-size:12px"></div>
+      <div data-role="report-scan" style="font-size:12px;max-height:320px;overflow:auto"></div>
     </div>
 
     <div data-tab="api">
@@ -3539,6 +3544,160 @@
     const report = detail.report || {};
     const place = `戰報 ${[report.zone, report.stage].filter(Boolean).join(' ')}`.trim();
     rememberSeenPlayers([detail.userA, detail.userB], place);
+  }
+
+  // 掃戰報：從最新的戰報編號一筆一筆往回讀，整理每張地圖有哪些玩家。結果只放記憶體，不存、不上傳
+  const REPORT_SCAN_COUNT = 100;
+  const REPORT_SCAN_GAP_MILLISECONDS = [250, 500];
+  // 連續這麼多筆讀不到，多半是伺服器不給看別人的戰報，不要一直送
+  const REPORT_SCAN_MISSING_LIMIT = 15;
+  const REPORT_SCAN_ATTEMPT_LIMIT = 200;
+  const REPORT_SCAN_FIRST_STEP = 64;
+  const REPORT_SCAN_PROBE_LIMIT = 60;
+  const reportScan = { running: false, stopping: false, ids: new Set(), rows: [], status: '' };
+
+  function setReportScanStatus(text) {
+    reportScan.status = text;
+    const box = panel.querySelector('[data-role="report-scan-status"]');
+    if (box) box.textContent = text;
+  }
+
+  // 讀不到（沒有這筆、已刪除）回 null；驗證、限流、沒權限、斷線都往外丟，讓掃描停下來
+  async function readScannedReport(id, cache) {
+    if (cache.has(id)) return cache.get(id);
+    if (reportScan.stopping) throw new Error('已停止');
+    const [low, high] = REPORT_SCAN_GAP_MILLISECONDS;
+    await wait(low + Math.random() * (high - low));
+    if (reportScan.stopping) throw new Error('已停止');
+    reportScan.ids.add(id);
+    let detail = null;
+    try {
+      const data = await requestGameApi(`/api/reports/${id}`, { noLinger: true });
+      if (data && data.report) detail = data;
+    } catch (error) {
+      if (error.status !== 404 && error.status !== 400) throw error;
+    }
+    cache.set(id, detail);
+    return detail;
+  }
+
+  // 自己最新那筆之後別人又打了很多場：往上加倍跳到沒有為止，再對半縮小範圍
+  async function findLatestReportId(start, cache) {
+    let probes = 0;
+    // 中間可能剛好缺一筆，連看三筆都沒有才當作到頂了
+    const exists = async (id) => {
+      for (let offset = 0; offset < 3; offset++) {
+        probes++;
+        if (await readScannedReport(id + offset, cache)) return true;
+      }
+      return false;
+    };
+    let low = start;
+    let step = REPORT_SCAN_FIRST_STEP;
+    while (probes < REPORT_SCAN_PROBE_LIMIT && (await exists(low + step))) {
+      low += step;
+      step *= 2;
+    }
+    let high = low + step;
+    while (high - low > 4 && probes < REPORT_SCAN_PROBE_LIMIT) {
+      const middle = Math.floor((low + high) / 2);
+      if (await exists(middle)) low = middle;
+      else high = middle;
+    }
+    return low + 2;
+  }
+
+  function scannedReportRow(id, detail) {
+    const report = detail.report;
+    const zone = report.zone ?? report.zoneName;
+    const players = new Map();
+    [detail.userA, detail.userB].forEach((user) => {
+      if (user && user.id) players.set(Number(user.id), { nickname: user.nickname || '', nameColor: user.nameColor || 0 });
+    });
+    // 隊友不在 userA／userB，只有角色上的 ownerId；怪物沒有 ownerId
+    [report.a, report.b].forEach((side) =>
+      (Array.isArray(side) ? side : []).forEach((fighter) => {
+        const owner = Number(fighter && fighter.ownerId);
+        if (owner && !players.has(owner)) players.set(owner, { nickname: '', nameColor: 0 });
+      })
+    );
+    return {
+      id,
+      zone: loadPlaces().zones[zone] || report.zoneName || (zone === undefined || zone === null || zone === '' ? '不知道地圖' : Number.isFinite(Number(zone)) ? `地圖 ${zone}` : String(zone)),
+      stage: Number(report.stage) || 0,
+      at: Date.parse(report.time) || 0,
+      players,
+    };
+  }
+
+  async function startReportScan() {
+    if (reportScan.running) return;
+    Object.assign(reportScan, { running: true, stopping: false, rows: [] });
+    renderReportScan();
+    const cache = new Map();
+    try {
+      setReportScanStatus('找最新的戰報編號…');
+      let next = Number(panel.querySelector('[data-role="report-scan-from"]').value.trim()) || 0;
+      if (!next) {
+        const list = await requestGameApi('/api/reports?type=hunt', { noLinger: true });
+        const own = Math.max(0, ...((list && list.reports) || []).map((report) => Number(report.id) || 0));
+        if (!own) throw new Error('自己沒有狩獵戰報可以當起點，請填起始編號');
+        next = await findLatestReportId(own, cache);
+      }
+      let missing = 0;
+      for (let attempts = 0; next > 0 && reportScan.rows.length < REPORT_SCAN_COUNT && attempts < REPORT_SCAN_ATTEMPT_LIMIT; attempts++, next--) {
+        const detail = await readScannedReport(next, cache);
+        missing = detail ? 0 : missing + 1;
+        if (missing >= REPORT_SCAN_MISSING_LIMIT) throw new Error(`連續 ${missing} 筆讀不到，可能看不到別人的戰報`);
+        if (!detail) continue;
+        reportScan.rows.push(scannedReportRow(next, detail));
+        setReportScanStatus(`掃描中 ${reportScan.rows.length}／${REPORT_SCAN_COUNT}`);
+        if (reportScan.rows.length % 10 === 0) renderReportScan();
+      }
+      setReportScanStatus(`掃完 ${reportScan.rows.length} 筆`);
+    } catch (error) {
+      const reason = error.captchaRequired ? '遊戲要求驗證' : error.status === 403 ? '伺服器不給看這筆戰報' : error.message;
+      setReportScanStatus(`停在 ${reportScan.rows.length} 筆：${reason}`);
+    } finally {
+      reportScan.running = false;
+      reportScan.ids.clear();
+      renderReportScan();
+    }
+  }
+
+  function renderReportScan() {
+    panel.querySelector('[data-action="report-scan"]').textContent = reportScan.running ? '停止' : `掃最新 ${REPORT_SCAN_COUNT} 筆`;
+    const own = Number(dashboard.profile && dashboard.profile.id);
+    const seen = loadPlayerWatch().seen;
+    const zones = new Map();
+    // rows 是新到舊，每個玩家第一次出現的那筆就是最新位置
+    reportScan.rows.forEach((row) => {
+      if (!zones.has(row.zone)) zones.set(row.zone, { count: 0, players: new Map() });
+      const zone = zones.get(row.zone);
+      zone.count++;
+      row.players.forEach((player, id) => {
+        const entry = zone.players.get(id) || { nickname: '', nameColor: 0, count: 0, latest: row };
+        entry.count++;
+        entry.nickname = entry.nickname || player.nickname;
+        entry.nameColor = entry.nameColor || player.nameColor;
+        zone.players.set(id, entry);
+      });
+    });
+    panel.querySelector('[data-role="report-scan"]').innerHTML = [...zones.entries()]
+      .sort(([, first], [, second]) => second.count - first.count)
+      .map(([name, zone]) => {
+        const players = [...zone.players.entries()]
+          .map(([id, entry]) => {
+            const { latest } = entry;
+            const nickname = entry.nickname || (seen[id] || {}).nickname;
+            return `<div class="row" style="gap:4px"><button data-action="player-lookup" data-player-id="${id}" style="flex:none">查</button>
+              <span style="flex:1;min-width:0">${playerNameHtml(nickname, entry.nameColor)} ${id}${id === own ? '（自己）' : ''}<span style="color:#78716c">　${latest.stage ? `${latest.stage} 層　` : ''}${latest.at ? playerTime(latest.at) : ''}　${entry.count} 場</span></span>
+              <a href="/reports/${latest.id}" data-game-report="${latest.id}" target="_blank" rel="noopener" style="flex:none;color:#93c5fd">#${latest.id}</a></div>`;
+          })
+          .join('');
+        return `<div style="margin-top:6px"><b>${escapeHtml(name)}</b>（${zone.count} 場、${zone.players.size} 位玩家）</div>${players}`;
+      })
+      .join('');
   }
 
   // 遊戲快取裡還留著的玩家資料（這次開頁面以來點開過、還沒過期的）收進來
@@ -16479,6 +16638,11 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
       const id = Number(event.target.dataset.playerId || panel.querySelector('[data-role="player-id"]').value.trim());
       if (event.target.dataset.playerId) panel.querySelector('[data-role="player-id"]').value = id;
       lookupPlayer(id).catch((error) => setStatus(`查玩家失敗（${error.message}）`));
+    } else if (action === 'report-scan') {
+      if (reportScan.running) {
+        reportScan.stopping = true;
+        setReportScanStatus('停止中…');
+      } else startReportScan();
     } else if (action === 'player-watch') {
       watchPlayer(Number(event.target.dataset.playerId || panel.querySelector('[data-role="player-id"]').value.trim()));
     } else if (action === 'recycle-name-add') {
@@ -17283,7 +17447,8 @@ setInterval(function () { try { opener.__aijijiStatsAttach(window); } catch (err
             if (response.ok && marketGoodsMatch && method === 'GET') noticeMarketGoods(marketGoodsMatch[1], parseJsonText(responseText));
             if (response.ok && ownTradesMatch) noticeOwnTrades(ownTradesMatch[1], parseJsonText(responseText));
             if (response.ok && isSaleAction && readSettingsFromPanel().marketSalesEnabled) noteSaleAction(url);
-            if (response.ok && reportDetailMatch && method === 'GET') noticeReportDetail(Number(reportDetailMatch[1]), parseJsonText(responseText));
+            // 掃戰報讀的不是自己在看的，混進來會洗掉「最近遇到的玩家」
+            if (response.ok && reportDetailMatch && method === 'GET' && !(fromScript && reportScan.ids.has(Number(reportDetailMatch[1])))) noticeReportDetail(Number(reportDetailMatch[1]), parseJsonText(responseText));
             if (response.ok && reportListMatch && method === 'GET') noticeReportList(reportListMatch[1], parseJsonText(responseText));
             if (response.ok && method === 'POST' && PVP_ATTACK_PATTERN.test(url)) {
               const data = parseJsonText(responseText);
